@@ -134,6 +134,30 @@ export class CommissionBillingCron {
     );
   }
 
+  getCaracasCutoffDate(
+    now: Date = new Date(),
+    gracePeriodDays: number = 3,
+  ): Date {
+    const loc = getLocalDate(now, CARACAS_TZ);
+    const utcDay = new Date(Date.UTC(loc.year, loc.month, loc.day)).getUTCDay();
+    // Si estamos en Lunes (1), Martes (2) o Miércoles (3), anclar al Lunes de esta semana
+    // para que el período de gracia de toda tienda con deuda sea de Lunes a Miércoles 23:59:59.999 VET.
+    const offsetToMonday =
+      utcDay >= 1 && utcDay <= 3 ? -(utcDay - 1) : 0;
+    const effectiveGrace = Math.max(1, Number(gracePeriodDays) || 3);
+    const targetUtc = new Date(
+      Date.UTC(
+        loc.year,
+        loc.month,
+        loc.day + offsetToMonday + (effectiveGrace - 1),
+      ),
+    );
+    const y = targetUtc.getUTCFullYear();
+    const m = String(targetUtc.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(targetUtc.getUTCDate()).padStart(2, '0');
+    return new Date(`${y}-${m}-${d}T23:59:59.999-04:00`);
+  }
+
   private async alreadyNotifiedToday(
     targetId: string,
     startOfToday: Date,
@@ -145,19 +169,21 @@ export class CommissionBillingCron {
     );
   }
 
-  // 1. Corte Semanal: Todos los lunes a las 00:00 hora de Venezuela (America/Caracas)
+  // 1. Inicio de Cobro Semanal (Período de Gracia Lunes a Miércoles): Todos los lunes a las 00:00 VET
+  // Nota: Los lunes SIEMPRE se cobra (se consolida el estado de cuenta e inicia la gracia Lunes-Miércoles).
+  // NO se corta el lunes; el corte/suspensión se ejecuta el miércoles a las 23:59 VET.
   @Cron('0 0 * * 1', { timeZone: CARACAS_TZ })
   async handleWeeklyCommissionCut() {
     this.logger.log(
-      'Iniciando corte semanal de comisiones (Lunes 00:00 VET)...',
+      'Iniciando cobro semanal de comisiones e inicio de gracia Lunes-Miércoles (00:00 VET)...',
     );
 
     const settings = await this.settingsRepository.findOne({ where: {} });
     if (!settings || !settings.isEnabled) {
       this.logger.log(
-        'Las comisiones están desactivadas globalmente. Se omite corte.',
+        'Las comisiones están desactivadas globalmente. Se omite cobro semanal.',
       );
-      return;
+      return { processedStores: 0, notifiedStores: 0 };
     }
 
     const stores = await this.storeRepository.find({
@@ -168,12 +194,11 @@ export class CommissionBillingCron {
     const paymentMethodsSummary = await this.getPaymentMethodsSummary();
 
     const now = new Date();
-    const periodStart = new Date(now);
-    periodStart.setDate(periodStart.getDate() - 7);
+    const periodStart = new Date(now.getTime() - 7 * MS_PER_DAY);
+    const dueDate = this.getCaracasCutoffDate(now, gracePeriodDays);
 
-    const dueDate = new Date(now);
-    dueDate.setDate(dueDate.getDate() + gracePeriodDays - 1);
-    dueDate.setHours(23, 59, 59, 999);
+    let processedStores = 0;
+    let notifiedStores = 0;
 
     for (const store of stores) {
       if (store.isCommissionExempt) continue;
@@ -183,7 +208,23 @@ export class CommissionBillingCron {
       );
       if (debt <= 0) continue;
 
-      const orders = await this.orderRepository.find({
+      // Excluir órdenes ya liquidadas en estados de cuenta PAID anteriores
+      const paidBillings = await this.billingRepository.find({
+        where: {
+          store: { id: store.id },
+          status: BillingStatus.PAID,
+        },
+      });
+      const settledOrderIds = new Set<string>();
+      for (const pb of paidBillings || []) {
+        if (Array.isArray(pb.associatedOrderIds)) {
+          for (const oid of pb.associatedOrderIds) {
+            settledOrderIds.add(oid);
+          }
+        }
+      }
+
+      const allEligibleOrders = await this.orderRepository.find({
         where: {
           store: { id: store.id },
           status: In([OrderStatus.FULLY_PAID, OrderStatus.PARTIALLY_PAID]),
@@ -191,31 +232,80 @@ export class CommissionBillingCron {
           platformCommissionAmount: MoreThan(0),
         },
       });
+      const orders = (allEligibleOrders || []).filter(
+        (o) => !settledOrderIds.has(o.id),
+      );
 
       const totalSales = orders.reduce(
         (sum, o) => sum + parseFloat(o.finalAmount?.toString() || '0'),
         0,
       );
 
-      const billing = this.billingRepository.create({
-        store,
-        periodStartDate: periodStart,
-        periodEndDate: now,
-        totalSalesAmount: totalSales,
-        commissionAmount: debt,
-        fineAmount: 0,
-        totalDue: debt,
-        paidAmount: 0,
-        dueDate,
-        gracePeriodEndDate: dueDate,
-        status: BillingStatus.PENDING,
-        associatedOrderIds: orders.map((o) => o.id),
+      // Consolidar en una única factura abierta por tienda para evitar duplicar estados de cuenta
+      const existingOpenBillings = await this.billingRepository.find({
+        where: {
+          store: { id: store.id },
+          status: In([
+            BillingStatus.PENDING,
+            BillingStatus.PAYMENT_REPORTED,
+            BillingStatus.OVERDUE,
+            BillingStatus.SUSPENDED,
+          ]),
+        },
+        order: { createdAt: 'DESC' },
       });
 
-      const savedBilling = await this.billingRepository.save(billing);
+      let savedBilling: StoreCommissionBilling;
+      const existingOpen = existingOpenBillings?.[0] || null;
+
+      if (existingOpen) {
+        const existingFine = parseFloat(
+          existingOpen.fineAmount?.toString() || '0',
+        );
+        const existingPaid = parseFloat(
+          existingOpen.paidAmount?.toString() || '0',
+        );
+        const baseComm = Math.max(
+          0,
+          Math.round((debt + existingPaid - existingFine) * 100) / 100,
+        );
+        existingOpen.periodEndDate = now;
+        existingOpen.totalSalesAmount = totalSales;
+        existingOpen.commissionAmount = baseComm;
+        existingOpen.totalDue = Math.round((debt + existingPaid) * 100) / 100;
+        existingOpen.associatedOrderIds = orders.map((o) => o.id);
+        if (store.status !== StoreStatus.SUSPENDED) {
+          existingOpen.dueDate = dueDate;
+          existingOpen.gracePeriodEndDate = dueDate;
+          if (existingOpen.status !== BillingStatus.PAYMENT_REPORTED) {
+            existingOpen.status = BillingStatus.PENDING;
+          }
+        }
+        savedBilling = await this.billingRepository.save(existingOpen);
+      } else {
+        const billing = this.billingRepository.create({
+          store,
+          periodStartDate: periodStart,
+          periodEndDate: now,
+          totalSalesAmount: totalSales,
+          commissionAmount: debt,
+          fineAmount: 0,
+          totalDue: debt,
+          paidAmount: 0,
+          dueDate,
+          gracePeriodEndDate: dueDate,
+          status: BillingStatus.PENDING,
+          associatedOrderIds: orders.map((o) => o.id),
+        });
+        savedBilling = await this.billingRepository.save(billing);
+      }
+
+      processedStores++;
       this.logger.log(
-        `Facturación generada para tienda ${store.name} (ID: ${store.id}) por monto de $${debt}`,
+        `Cobro semanal consolidado para tienda ${store.name} (ID: ${store.id}) por monto de $${debt}`,
       );
+
+      if (await this.hasPendingPaymentReport(store.id)) continue;
 
       const owner = this.resolveStoreOwner(store);
       const finePreview = this.calculateFineAmount(debt, settings);
@@ -243,11 +333,14 @@ export class CommissionBillingCron {
           type: NotificationType.COMMISSION_DEBT_REMINDER,
           targetId: savedBilling.id,
           channelType: 'COMMISSION_DEBT',
-          title: `Corte de comisiones emitido · ${store.name}`,
-          body: `Debes ${amountDual}. Tienes ${gracePeriodDays} ${gracePeriodDays === 1 ? 'día' : 'días'} de gracia (hasta el ${dueDateLabel}). Toca para ver cuentas y reportar tu pago.`,
+          title: `Cobro de comisiones (Gracia hasta el miércoles) · ${store.name}`,
+          body: `Debes ${amountDual} por comisiones. Estás en período de gracia desde hoy lunes hasta el miércoles (${dueDateLabel}) antes del corte. Paga a tiempo para evitar la suspensión de tu tienda.`,
         });
+        notifiedStores++;
       }
     }
+
+    return { processedStores, notifiedStores };
   }
 
   // 2. Recordatorios Diarios (Pre-corte fin de semana, período de gracia y mora): Todos los días 09:00 AM VET
@@ -327,10 +420,10 @@ export class CommissionBillingCron {
       if (owner?.id) {
         const countdownLabel =
           daysRemaining === 0
-            ? 'Hoy 11:59 PM vence tu plazo'
+            ? '¡Hoy miércoles 11:59 PM es el corte!'
             : daysRemaining === 1
-              ? 'Queda 1 día (D-1)'
-              : `Quedan ${daysRemaining} días (D-${daysRemaining})`;
+              ? 'Queda 1 día (D-1) antes del corte'
+              : `En gracia hasta el miércoles (D-${daysRemaining})`;
 
         await this.notificationService.create({
           userId: owner.id,
@@ -339,8 +432,93 @@ export class CommissionBillingCron {
           targetId: billing.id,
           channelType: 'COMMISSION_DEBT',
           title: `${countdownLabel} · Comisiones ${store.name}`,
-          body: `Saldo pendiente: ${amountDual} (vence ${dueDateLabel}). Evita la suspensión y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`,
+          body: `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`,
         });
+      }
+    }
+
+    // A.2) Catch-up Lunes a Miércoles: Tiendas activas con deuda > 0 que aún no tenían factura abierta
+    const dayOfWeek = this.getCaracasDayOfWeek(now);
+    if (dayOfWeek >= 1 && dayOfWeek <= 3) {
+      const uncoveredStoresWithDebt = await this.storeRepository.find({
+        where: {
+          status: StoreStatus.ACTIVE,
+          isCommissionExempt: false,
+          accumulatedCommissionDebt: MoreThan(0),
+        },
+        relations: ['owner', 'company', 'company.owner'],
+      });
+
+      const cutoffDate = this.getCaracasCutoffDate(now, gracePeriodDays);
+      for (const store of uncoveredStoresWithDebt || []) {
+        if (coveredStoreIds.has(store.id)) continue;
+        if (await this.hasPendingPaymentReport(store.id)) continue;
+
+        const debt = parseFloat(
+          store.accumulatedCommissionDebt?.toString() || '0',
+        );
+        if (debt <= 0) continue;
+
+        const newBilling = this.billingRepository.create({
+          store,
+          periodStartDate: new Date(now.getTime() - 7 * MS_PER_DAY),
+          periodEndDate: now,
+          totalSalesAmount: 0,
+          commissionAmount: debt,
+          fineAmount: 0,
+          totalDue: debt,
+          paidAmount: 0,
+          dueDate: cutoffDate,
+          gracePeriodEndDate: cutoffDate,
+          status: BillingStatus.PENDING,
+          associatedOrderIds: [],
+        });
+        const savedBilling = await this.billingRepository.save(newBilling);
+        coveredStoreIds.add(store.id);
+
+        if (await this.alreadyNotifiedToday(savedBilling.id, startOfToday)) {
+          continue;
+        }
+
+        const owner = this.resolveStoreOwner(store);
+        const daysRemaining = this.getDaysRemainingCaracas(cutoffDate, now);
+        const finePreview = this.calculateFineAmount(debt, settings);
+        const amountDual = formatDualPrice(debt, rateContext).combined;
+        const fineDual = formatDualPrice(finePreview, rateContext).combined;
+        const dueDateLabel = formatDateInTimezone(cutoffDate, CARACAS_TZ);
+
+        if (owner?.email) {
+          await this.mailService.sendCommissionGraceReminder(
+            owner.email,
+            store.name,
+            debt,
+            {
+              daysRemaining,
+              dueDate: cutoffDate,
+              finePreviewAmount: finePreview,
+              paymentMethodsSummary,
+            },
+          );
+        }
+
+        if (owner?.id) {
+          const countdownLabel =
+            daysRemaining === 0
+              ? '¡Hoy miércoles 11:59 PM es el corte!'
+              : daysRemaining === 1
+                ? 'Queda 1 día (D-1) antes del corte'
+                : `En gracia hasta el miércoles (D-${daysRemaining})`;
+
+          await this.notificationService.create({
+            userId: owner.id,
+            storeId: store.id,
+            type: NotificationType.COMMISSION_DEBT_REMINDER,
+            targetId: savedBilling.id,
+            channelType: 'COMMISSION_DEBT',
+            title: `${countdownLabel} · Comisiones ${store.name}`,
+            body: `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`,
+          });
+        }
       }
     }
 
@@ -412,8 +590,7 @@ export class CommissionBillingCron {
       }
     }
 
-    // C) Pre-corte de fin de semana (Sábado = 6, Domingo = 0 en America/Caracas)
-    const dayOfWeek = this.getCaracasDayOfWeek(now);
+    // C) Pre-cobro de fin de semana (Sábado = 6, Domingo = 0 en America/Caracas)
     if (dayOfWeek === 0 || dayOfWeek === 6) {
       const storesWithDebt = await this.storeRepository.find({
         where: {
@@ -475,19 +652,94 @@ export class CommissionBillingCron {
             type: NotificationType.COMMISSION_DEBT_REMINDER,
             targetId: precutTargetId,
             channelType: 'COMMISSION_DEBT',
-            title: `Pre-corte semanal de comisiones · ${store.name}`,
-            body: `Acumulas ${amountDual} por ventas recientes. El corte se genera ${cutLabel} (${gracePeriodDays} días de gracia). Toca para consultar cuentas o adelantar tu pago.`,
+            title: `Próximo cobro semanal de comisiones · ${store.name}`,
+            body: `Acumulas ${amountDual} por ventas recientes. El cobro inicia ${cutLabel} (${gracePeriodDays} días de gracia hasta el miércoles antes del corte). Toca para consultar cuentas o adelantar tu pago.`,
           });
         }
       }
     }
   }
 
-  // 3. Suspensión y Aplicación de Multas dinámica: Todos los días a las 23:59 VET
+  // 2.B) Aviso Urgente de Miércoles por la Tarde (06:00 PM VET, 6 horas antes del corte de las 11:59 PM)
+  @Cron('0 18 * * 3', { timeZone: CARACAS_TZ })
+  async handleWednesdayAfternoonPreCutoffReminder() {
+    this.logger.log(
+      'Ejecutando aviso urgente pre-corte de miércoles (06:00 PM VET)...',
+    );
+
+    const settings = await this.settingsRepository.findOne({ where: {} });
+    if (!settings || !settings.isEnabled) return;
+
+    const now = new Date();
+    const sixHoursAgo = new Date(now.getTime() - 6 * 3_600_000);
+    const rateContext = await this.getRateContext();
+    const paymentMethodsSummary = await this.getPaymentMethodsSummary();
+
+    const activeBillings = await this.billingRepository.find({
+      where: {
+        status: In([BillingStatus.PENDING, BillingStatus.OVERDUE]),
+      },
+      relations: ['store', 'store.owner', 'store.company', 'store.company.owner'],
+      order: { createdAt: 'DESC' },
+    });
+
+    for (const billing of activeBillings) {
+      const store = billing.store;
+      if (!store || store.isCommissionExempt || store.status === StoreStatus.SUSPENDED) {
+        continue;
+      }
+
+      const remainingDue = Math.max(
+        0,
+        Math.round(
+          (parseFloat(billing.totalDue?.toString() || '0') -
+            parseFloat(billing.paidAmount?.toString() || '0')) *
+            100,
+        ) / 100,
+      );
+      if (remainingDue <= 0) continue;
+      if (await this.hasPendingPaymentReport(store.id)) continue;
+      if (await this.alreadyNotifiedToday(billing.id, sixHoursAgo)) continue;
+
+      const owner = this.resolveStoreOwner(store);
+      const graceEnd = billing.gracePeriodEndDate || billing.dueDate;
+      const finePreview = this.calculateFineAmount(remainingDue, settings);
+      const amountDual = formatDualPrice(remainingDue, rateContext).combined;
+      const fineDual = formatDualPrice(finePreview, rateContext).combined;
+
+      if (owner?.email) {
+        await this.mailService.sendCommissionGraceReminder(
+          owner.email,
+          store.name,
+          remainingDue,
+          {
+            daysRemaining: 0,
+            dueDate: new Date(graceEnd),
+            finePreviewAmount: finePreview,
+            paymentMethodsSummary,
+          },
+        );
+      }
+
+      if (owner?.id) {
+        await this.notificationService.create({
+          userId: owner.id,
+          storeId: store.id,
+          type: NotificationType.COMMISSION_DEBT_REMINDER,
+          targetId: billing.id,
+          channelType: 'COMMISSION_DEBT',
+          title: `¡Últimas horas antes del corte (11:59 PM)! · ${store.name}`,
+          body: `Hoy miércoles a las 11:59 PM se ejecuta el corte. Paga tu deuda de ${amountDual} ahora para evitar la suspensión de tu tienda y multa de ${fineDual}.`,
+        });
+      }
+    }
+  }
+
+  // 3. Corte Semanal (Suspensión y Aplicación de Multas): Miércoles 23:59 VET y auditoría diaria 23:59 VET
   @Cron('59 23 * * *', { timeZone: CARACAS_TZ })
   async handleCommissionSuspensionAndFines() {
     this.logger.log(
-      'Evaluando suspensiones y multas por comisiones vencidas (23:59 VET)...',
+      'Ejecutando corte de comisiones vencidas (Suspensión y Multas 23:59 VET)...',
     );
 
     const settings = await this.settingsRepository.findOne({ where: {} });
@@ -495,7 +747,7 @@ export class CommissionBillingCron {
       this.logger.log(
         'Las comisiones están desactivadas globalmente. Se omite evaluación de suspensiones.',
       );
-      return;
+      return { suspendedStoresCount: 0, totalFinesApplied: 0 };
     }
 
     const rateContext = await this.getRateContext();
@@ -509,6 +761,9 @@ export class CommissionBillingCron {
       relations: ['store', 'store.owner', 'store.company', 'store.company.owner'],
     });
 
+    let suspendedStoresCount = 0;
+    let totalFinesApplied = 0;
+
     for (const billing of overdueBillings) {
       const store = billing.store;
       if (!store || store.isCommissionExempt) continue;
@@ -520,7 +775,21 @@ export class CommissionBillingCron {
         0,
         Math.round((commissionAmount - paidAmount) * 100) / 100,
       );
-      const fine = this.calculateFineAmount(unpaidBase || commissionAmount, settings);
+      if (unpaidBase <= 0) {
+        billing.status = BillingStatus.PAID;
+        await this.billingRepository.save(billing);
+        continue;
+      }
+
+      const previousFine = parseFloat(billing.fineAmount?.toString() || '0');
+      const fine =
+        previousFine > 0
+          ? previousFine
+          : this.calculateFineAmount(unpaidBase || commissionAmount, settings);
+      const fineDelta = Math.max(
+        0,
+        Math.round((fine - previousFine) * 100) / 100,
+      );
 
       billing.fineAmount = fine;
       billing.totalDue = Math.round((commissionAmount + fine) * 100) / 100;
@@ -537,11 +806,15 @@ export class CommissionBillingCron {
         store.accumulatedCommissionDebt?.toString() || '0',
       );
       store.accumulatedCommissionDebt =
-        Math.round((currentDebt + fine) * 100) / 100;
+        Math.round((currentDebt + fineDelta) * 100) / 100;
       await this.storeRepository.save(store);
 
+      suspendedStoresCount++;
+      totalFinesApplied =
+        Math.round((totalFinesApplied + fineDelta) * 100) / 100;
+
       this.logger.warn(
-        `Tienda ${store.name} suspendida por comisiones impagas. Multa aplicada: $${fine}`,
+        `Tienda ${store.name} suspendida en corte por comisiones impagas. Multa aplicada: $${fine}`,
       );
 
       const owner = this.resolveStoreOwner(store);
@@ -570,9 +843,11 @@ export class CommissionBillingCron {
           channelType: 'COMMISSION_DEBT',
           suspensionReason: 'COMMISSION_DEBT',
           title: `Tienda suspendida por deuda · ${store.name}`,
-          body: `Venció tu período de gracia. Se aplicó multa de ${fineDual}. Total a pagar: ${totalDual}. Reporta el pago aquí para reactivarla automáticamente.`,
+          body: `Venció tu período de gracia (lunes a miércoles). Se aplicó multa de ${fineDual}. Total a pagar: ${totalDual}. Reporta el pago aquí para reactivarla automáticamente.`,
         });
       }
     }
+
+    return { suspendedStoresCount, totalFinesApplied };
   }
 }

@@ -71,7 +71,7 @@ export class CommissionService {
     }
 
     // Buscar el tramo que coincida
-    const matchedRange = ranges.find((r) => {
+    let matchedRange = ranges.find((r) => {
       const min = parseFloat(r.minAmount.toString());
       const max =
         r.maxAmount !== null && r.maxAmount !== undefined
@@ -79,6 +79,22 @@ export class CommissionService {
           : Infinity;
       return subtotalOrFinal >= min && subtotalOrFinal <= max;
     });
+
+    // Fallback antifraude: si el monto supera el maxAmount finito del tramo superior,
+    // aplicar el tramo activo más alto (mayor minAmount) en lugar de regalar 0%.
+    if (!matchedRange && subtotalOrFinal > 0) {
+      const highestRange = [...ranges].sort(
+        (a, b) =>
+          parseFloat(b.minAmount.toString()) -
+          parseFloat(a.minAmount.toString()),
+      )[0];
+      if (
+        highestRange &&
+        subtotalOrFinal >= parseFloat(highestRange.minAmount.toString())
+      ) {
+        matchedRange = highestRange;
+      }
+    }
 
     if (!matchedRange) {
       return { rate: 0, commissionAmount: 0 };

@@ -15,6 +15,7 @@ import { UserRole } from 'src/user/types/user-role.enum';
 import { User } from 'src/user/entities/user.entity';
 import { FinancialAdminGuard } from 'src/financial-auth/guards/financial-admin.guard';
 import { StoreCommissionBillingService } from './commission-billing.service';
+import { CommissionBillingCron } from './cron/commission-billing.cron';
 import { PaymentReportStatus } from './types';
 import { CommissionMetricsResponseDto } from './dto/commission-metrics-response.dto';
 import { SalesLedgerQueryDto } from './dto/sales-ledger-query.dto';
@@ -22,7 +23,10 @@ import { CommissionOrdersQueryDto } from './dto/commission-orders-query.dto';
 
 @Controller('commissions')
 export class CommissionController {
-  constructor(private readonly billingService: StoreCommissionBillingService) {}
+  constructor(
+    private readonly billingService: StoreCommissionBillingService,
+    private readonly billingCron: CommissionBillingCron,
+  ) {}
 
   // ----------------------------------------------------
   // RUTAS PÚBLICAS / COMERCIOS (ACCESO A RANGOS ACTIVOS)
@@ -125,6 +129,30 @@ export class CommissionController {
   @Get('sales-ledger')
   getSalesLedger(@Query() query: SalesLedgerQueryDto) {
     return this.billingService.getSalesLedger(query);
+  }
+
+  @Auth(UserRole.ADMIN)
+  @UseGuards(FinancialAdminGuard)
+  @Post('admin/run-collection')
+  async runManualCollectionAndReminders() {
+    const cutResult = await this.billingCron.handleWeeklyCommissionCut();
+    await this.billingCron.handleDailyCommissionReminders();
+    return {
+      ok: true,
+      ...(cutResult || {}),
+    };
+  }
+
+  @Auth(UserRole.ADMIN)
+  @UseGuards(FinancialAdminGuard)
+  @Post('admin/run-cutoff')
+  async runManualCutoffAndFines() {
+    const cutoffResult =
+      await this.billingCron.handleCommissionSuspensionAndFines();
+    return {
+      ok: true,
+      ...(cutoffResult || {}),
+    };
   }
 
   // ----------------------------------------------------

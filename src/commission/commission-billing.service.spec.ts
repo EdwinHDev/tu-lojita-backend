@@ -11,7 +11,7 @@ jest.mock('../notification/notification.gateway', () => ({
   AdminActionType: {},
 }));
 
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { StoreCommissionBillingService } from './commission-billing.service';
 import { BillingStatus, FineType, PaymentReportStatus } from './types';
 import { StoreStatus } from 'src/store/types/status.enum';
@@ -515,5 +515,117 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
         },
       ),
     ).resolves.toMatchObject({ total: 0, hasMore: false, items: [] });
+  });
+
+  it('rejects invalid amount, duplicate bank reference, and concurrent pending reports in reportCommissionPayment', async () => {
+    await expect(
+      service.reportCommissionPayment('store-1', 'bill-1', {
+        amount: 0,
+        paymentMethodId: 'pm-1',
+        referenceNumber: '123456',
+        receiptImageUrl: '/img/rec.png',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.reportCommissionPayment('store-1', 'bill-1', {
+        amount: 15,
+        paymentMethodId: 'pm-1',
+        referenceNumber: '12',
+        receiptImageUrl: '/img/rec.png',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Duplicate reference number already APPROVED or PENDING_REVIEW
+    mockReportRepo.findOne.mockResolvedValueOnce({
+      id: 'rep-dup',
+      referenceNumber: '99887766',
+      status: PaymentReportStatus.APPROVED,
+    });
+    await expect(
+      service.reportCommissionPayment('store-1', 'bill-1', {
+        amount: 15,
+        paymentMethodId: 'pm-1',
+        referenceNumber: '99887766',
+        receiptImageUrl: '/img/rec.png',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Concurrent PENDING_REVIEW report for the same billing
+    mockReportRepo.findOne
+      .mockResolvedValueOnce(null) // no duplicate ref
+      .mockResolvedValueOnce({
+        id: 'rep-pending',
+        status: PaymentReportStatus.PENDING_REVIEW,
+      });
+    mockBillingRepo.findOne.mockResolvedValueOnce({
+      id: 'bill-1',
+      status: BillingStatus.PAYMENT_REPORTED,
+      store: { id: 'store-1', name: 'Tienda Norte' },
+    });
+
+    await expect(
+      service.reportCommissionPayment('store-1', 'bill-1', {
+        amount: 15,
+        paymentMethodId: 'pm-1',
+        referenceNumber: '11223344',
+        receiptImageUrl: '/img/rec.png',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('immediately suspends store and applies late fine when a payment report is rejected after Wednesday gracePeriodEndDate expired', async () => {
+    const store = {
+      id: 'store-late',
+      name: 'Tienda Tramposa',
+      status: StoreStatus.ACTIVE,
+      isCommissionExempt: false,
+      accumulatedCommissionDebt: 40,
+      owner: { id: 'owner-late', email: 'late@example.com' },
+    };
+    const billing = {
+      id: 'bill-late',
+      status: BillingStatus.PAYMENT_REPORTED,
+      commissionAmount: 40,
+      fineAmount: 0,
+      totalDue: 40,
+      paidAmount: 0,
+      // Expired 1 day ago (Wednesday cutoff already passed)
+      gracePeriodEndDate: new Date(Date.now() - 86_400_000),
+      store,
+    };
+    mockReportRepo.findOne.mockResolvedValue({
+      id: 'rep-fake',
+      amount: 40,
+      status: PaymentReportStatus.PENDING_REVIEW,
+      billing,
+    });
+
+    await service.reviewPaymentReport(
+      'rep-fake',
+      {
+        status: PaymentReportStatus.REJECTED,
+        rejectionReason: 'Referencia falsa enviada el miércoles a las 11:55 PM',
+      },
+      { id: 'admin-1' } as any,
+    );
+
+    // mockSettingsRepo returns FIXED_USD fineValue = 8
+    expect(billing.fineAmount).toBe(8);
+    expect(billing.totalDue).toBe(48);
+    expect(billing.status).toBe(BillingStatus.SUSPENDED);
+    expect(store.status).toBe(StoreStatus.SUSPENDED);
+    expect(store.accumulatedCommissionDebt).toBe(48);
+    expect(
+      mockMailService.sendCommissionPaymentRejectedNotice,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: 'late@example.com',
+        storeName: 'Tienda Tramposa',
+        reportedAmountUsd: 40,
+        remainingDebtUsd: 48,
+        isSuspended: true,
+      }),
+    );
   });
 });

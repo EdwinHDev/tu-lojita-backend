@@ -246,4 +246,66 @@ describe('CommissionBillingCron', () => {
       }),
     );
   });
+
+  it('consolidates Monday commission collection with Wednesday 23:59:59.999 VET cutoff, excludes PAID orders, and avoids duplicate open billings', async () => {
+    // Monday 2026-11-16 00:00 VET (04:00 UTC)
+    jest.setSystemTime(new Date('2026-11-16T04:00:00.000Z'));
+
+    mockStoreRepo.find.mockResolvedValue([
+      {
+        id: 'store-mon',
+        name: 'Tienda Lunes',
+        status: StoreStatus.ACTIVE,
+        isCommissionExempt: false,
+        accumulatedCommissionDebt: 35,
+        owner: { id: 'owner-mon', email: 'lunes@example.com' },
+      },
+    ]);
+
+    const existingOpenBilling: any = {
+      id: 'bill-existing',
+      commissionAmount: 20,
+      fineAmount: 0,
+      totalDue: 20,
+      paidAmount: 0,
+      status: BillingStatus.OVERDUE,
+      associatedOrderIds: ['ord-old'],
+    };
+
+    mockBillingRepo.find
+      .mockResolvedValueOnce([
+        {
+          id: 'bill-paid-prev',
+          status: BillingStatus.PAID,
+          associatedOrderIds: ['ord-paid-1'],
+        },
+      ]) // paidBillings
+      .mockResolvedValueOnce([existingOpenBilling]); // existingOpenBillings
+
+    mockOrderRepo.find.mockResolvedValue([
+      { id: 'ord-paid-1', finalAmount: 100, platformCommissionAmount: 5 },
+      { id: 'ord-unpaid-2', finalAmount: 600, platformCommissionAmount: 35 },
+    ]);
+
+    const res = await cron.handleWeeklyCommissionCut();
+
+    expect(res).toEqual({ processedStores: 1, notifiedStores: 1 });
+    expect(mockBillingRepo.create).not.toHaveBeenCalled();
+    expect(existingOpenBilling.commissionAmount).toBe(35);
+    expect(existingOpenBilling.totalDue).toBe(35);
+    expect(existingOpenBilling.associatedOrderIds).toEqual(['ord-unpaid-2']);
+    expect(existingOpenBilling.status).toBe(BillingStatus.PENDING);
+    // Wednesday 2026-11-18 23:59:59.999 VET = 2026-11-19T03:59:59.999Z
+    expect(existingOpenBilling.gracePeriodEndDate.toISOString()).toBe(
+      '2026-11-19T03:59:59.999Z',
+    );
+    expect(mockNotificationService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'owner-mon',
+        storeId: 'store-mon',
+        targetId: 'bill-existing',
+        title: expect.stringContaining('Gracia hasta el miércoles'),
+      }),
+    );
+  });
 });

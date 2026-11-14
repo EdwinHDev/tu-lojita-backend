@@ -1,3 +1,23 @@
+jest.mock('@nestjs/common/utils/load-package.util', () => ({
+  loadPackage: jest.fn(),
+  tryLoadPackage: jest.fn(),
+}));
+
+jest.mock('@nestjs/typeorm', () => {
+  const { Inject } = require('@nestjs/common');
+  const getRepositoryToken = (entity: any) =>
+    `${entity?.name || String(entity)}Repository`;
+  return {
+    InjectRepository: (entity: any) => Inject(getRepositoryToken(entity)),
+    getRepositoryToken,
+  };
+});
+
+jest.mock('../notification/notification.gateway', () => ({
+  NotificationGateway: class {},
+  AdminActionType: {},
+}));
+
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { StoreCommissionBillingService } from './commission-billing.service';

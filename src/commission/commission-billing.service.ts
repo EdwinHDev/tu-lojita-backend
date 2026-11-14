@@ -62,6 +62,53 @@ export class StoreCommissionBillingService {
     return store?.owner || store?.company?.owner || null;
   }
 
+  private calculateFineAmount(
+    baseCommission: number,
+    settings?: CommissionSettings | null,
+  ): number {
+    if (!baseCommission || baseCommission <= 0) return 0;
+    const fineType = settings?.fineType || FineType.PERCENTAGE;
+    const fineValue = parseFloat(settings?.fineValue?.toString() || '10');
+    if (fineType === FineType.PERCENTAGE) {
+      return Math.round(((baseCommission * fineValue) / 100) * 100) / 100;
+    }
+    return Math.round(fineValue * 100) / 100;
+  }
+
+  private getWednesdayCutoffCaracas(
+    now: Date = new Date(),
+    graceDays: number = 3,
+  ): Date {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+    });
+    const parts = formatter.formatToParts(now);
+    const map = new Map(parts.map((p) => [p.type, p.value]));
+    const year = parseInt(map.get('year')!, 10);
+    const month = parseInt(map.get('month')!, 10) - 1;
+    const day = parseInt(map.get('day')!, 10);
+    const utcDayOfWeek = new Date(Date.UTC(year, month, day)).getUTCDay(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed...
+    // Calcular el lunes de la ventana de cobro actual (o próximo lunes si hoy es Jue-Dom)
+    const daysToMonday =
+      utcDayOfWeek >= 1 && utcDayOfWeek <= 3
+        ? -(utcDayOfWeek - 1)
+        : utcDayOfWeek === 0
+          ? 1
+          : 8 - utcDayOfWeek;
+    const effectiveGraceDays = Math.max(1, Number(graceDays) || 3);
+    const cutoffUtcDate = new Date(
+      Date.UTC(year, month, day + daysToMonday + (effectiveGraceDays - 1)),
+    );
+    const y = cutoffUtcDate.getUTCFullYear();
+    const m = String(cutoffUtcDate.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(cutoffUtcDate.getUTCDate()).padStart(2, '0');
+    // 23:59:59.999 en America/Caracas (UTC-04:00)
+    return new Date(`${y}-${m}-${d}T23:59:59.999-04:00`);
+  }
+
   private async getRateContext() {
     if (!this.platformSettingsService) return null;
     try {
@@ -145,7 +192,7 @@ export class StoreCommissionBillingService {
   // TIENDAS Y EXENCIONES (ADMIN)
   // ----------------------------------------------------
   async getStoresSummary() {
-    return this.storeRepository.find({
+    const stores = await this.storeRepository.find({
       select: [
         'id',
         'name',
@@ -157,6 +204,44 @@ export class StoreCommissionBillingService {
       relations: ['owner'],
       order: { accumulatedCommissionDebt: 'DESC' },
     });
+
+    const openBillings =
+      typeof this.billingRepository?.find === 'function'
+        ? await this.billingRepository.find({
+            where: {
+              status: In([
+                BillingStatus.PENDING,
+                BillingStatus.PAYMENT_REPORTED,
+                BillingStatus.OVERDUE,
+                BillingStatus.SUSPENDED,
+              ]),
+            },
+            relations: ['store'],
+            order: { createdAt: 'DESC' },
+          })
+        : [];
+
+    const activeBillingByStoreId = new Map<string, any>();
+    for (const b of openBillings) {
+      const sid = b.store?.id;
+      if (sid && !activeBillingByStoreId.has(sid)) {
+        activeBillingByStoreId.set(sid, {
+          id: b.id,
+          status: b.status,
+          commissionAmount: parseFloat(b.commissionAmount?.toString() || '0'),
+          fineAmount: parseFloat(b.fineAmount?.toString() || '0'),
+          totalDue: parseFloat(b.totalDue?.toString() || '0'),
+          paidAmount: parseFloat(b.paidAmount?.toString() || '0'),
+          dueDate: b.dueDate,
+          gracePeriodEndDate: b.gracePeriodEndDate,
+        });
+      }
+    }
+
+    return stores.map((st) => ({
+      ...st,
+      activeBilling: activeBillingByStoreId.get(st.id) || null,
+    }));
   }
 
   async toggleStoreExemption(storeId: string, isExempt: boolean) {
@@ -691,6 +776,42 @@ export class StoreCommissionBillingService {
       receiptImageUrl: string;
     },
   ) {
+    const amount = Math.round(Number(dto?.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException(
+        'El monto reportado debe ser mayor a $0.00 USD',
+      );
+    }
+
+    const referenceNumber = String(dto?.referenceNumber || '').trim();
+    if (referenceNumber.length < 4) {
+      throw new BadRequestException(
+        'El número de referencia bancaria debe tener al menos 4 caracteres',
+      );
+    }
+
+    const receiptImageUrl = String(dto?.receiptImageUrl || '').trim();
+    if (!receiptImageUrl) {
+      throw new BadRequestException(
+        'Debes adjuntar la imagen del comprobante bancario',
+      );
+    }
+
+    const duplicateReference = await this.reportRepository.findOne({
+      where: {
+        referenceNumber,
+        status: In([
+          PaymentReportStatus.APPROVED,
+          PaymentReportStatus.PENDING_REVIEW,
+        ]),
+      },
+    });
+    if (duplicateReference) {
+      throw new BadRequestException(
+        'Este número de referencia bancaria ya fue registrado en otro reporte de pago aprobado o en revisión.',
+      );
+    }
+
     let billing: StoreCommissionBilling | null = null;
     if (billingId && billingId.trim().length > 0) {
       billing = await this.billingRepository.findOne({
@@ -716,8 +837,22 @@ export class StoreCommissionBillingService {
       });
     }
 
+    if (billing?.id) {
+      const existingPendingReport = await this.reportRepository.findOne({
+        where: {
+          billing: { id: billing.id },
+          status: PaymentReportStatus.PENDING_REVIEW,
+        },
+      });
+      if (existingPendingReport) {
+        throw new BadRequestException(
+          'Ya tienes un comprobante de pago en revisión para este estado de cuenta. Espera la validación del administrador.',
+        );
+      }
+    }
+
     if (!billing) {
-      // Si no existe facturación semanal generada todavía, creamos un registro de ciclo abierto
+      // Si no existe facturación semanal generada todavía, creamos un registro de ciclo abierto con corte el miércoles
       const store = await this.storeRepository.findOne({
         where: { id: storeId },
       });
@@ -729,8 +864,7 @@ export class StoreCommissionBillingService {
       );
       const settings = await this.settingsRepository.findOne({ where: {} });
       const graceDays = settings?.gracePeriodDays || 3;
-      const dueDate = new Date(now);
-      dueDate.setDate(dueDate.getDate() + graceDays);
+      const dueDate = this.getWednesdayCutoffCaracas(now, graceDays);
 
       billing = this.billingRepository.create({
         store,
@@ -739,7 +873,7 @@ export class StoreCommissionBillingService {
         totalSalesAmount: 0,
         commissionAmount: debt,
         fineAmount: 0,
-        totalDue: debt > 0 ? debt : dto.amount,
+        totalDue: debt > 0 ? debt : amount,
         paidAmount: 0,
         dueDate,
         gracePeriodEndDate: dueDate,
@@ -759,10 +893,10 @@ export class StoreCommissionBillingService {
 
     const report = this.reportRepository.create({
       billing,
-      amount: dto.amount,
+      amount,
       paymentMethod: method,
-      referenceNumber: dto.referenceNumber,
-      receiptImageUrl: dto.receiptImageUrl,
+      referenceNumber,
+      receiptImageUrl,
       status: PaymentReportStatus.PENDING_REVIEW,
     });
     const savedReport = await this.reportRepository.save(report);
@@ -775,14 +909,14 @@ export class StoreCommissionBillingService {
       .notifyAdminActionRequired({
         type: 'COMMISSION_PAYMENT_PENDING',
         title: 'Pago de comisión reportado',
-        message: `La tienda "${billing.store?.name || 'Comercio'}" reportó abono de deuda/comisión por $${Number(dto.amount).toFixed(2)} USD`,
+        message: `La tienda "${billing.store?.name || 'Comercio'}" reportó abono de deuda/comisión por $${Number(amount).toFixed(2)} USD`,
         entityId: savedReport.id,
         link: '/store-debts',
         metadata: {
           reportId: savedReport.id,
           storeId: billing.store?.id,
-          amount: dto.amount,
-          referenceNumber: dto.referenceNumber,
+          amount,
+          referenceNumber,
         },
       })
       .catch(() => {});
@@ -830,65 +964,175 @@ export class StoreCommissionBillingService {
     action: { status: PaymentReportStatus; rejectionReason?: string },
     reviewer: User,
   ) {
-    const report = await this.reportRepository.findOne({
-      where: { id: reportId },
-      relations: [
-        'billing',
-        'billing.store',
-        'billing.store.owner',
-        'billing.store.company',
-        'billing.store.company.owner',
-      ],
-    });
-    if (!report) throw new NotFoundException('Reporte de pago no encontrado');
-    if (report.status !== PaymentReportStatus.PENDING_REVIEW) {
-      throw new BadRequestException(
-        'El reporte ya ha sido auditado previamente',
-      );
-    }
+    const runInTx = async (manager?: any) => {
+      const reportRepo = manager
+        ? manager.getRepository(CommissionPaymentReport)
+        : this.reportRepository;
+      const billingRepo = manager
+        ? manager.getRepository(StoreCommissionBilling)
+        : this.billingRepository;
+      const storeRepo = manager
+        ? manager.getRepository(Store)
+        : this.storeRepository;
 
-    report.status = action.status;
-    report.rejectionReason = action.rejectionReason || null;
-    report.reviewedBy = reviewer;
-    report.reviewedAt = new Date();
-    await this.reportRepository.save(report);
+      const findOpts: any = {
+        where: { id: reportId },
+        relations: [
+          'billing',
+          'billing.store',
+          'billing.store.owner',
+          'billing.store.company',
+          'billing.store.company.owner',
+        ],
+      };
+      if (manager) {
+        findOpts.lock = { mode: 'pessimistic_write' };
+      }
 
-    const billing = report.billing;
-    const store = billing.store;
+      const report = await reportRepo.findOne(findOpts);
+      if (!report) throw new NotFoundException('Reporte de pago no encontrado');
+      if (report.status !== PaymentReportStatus.PENDING_REVIEW) {
+        throw new BadRequestException(
+          'El reporte ya ha sido auditado previamente',
+        );
+      }
+
+      report.status = action.status;
+      report.rejectionReason = action.rejectionReason || null;
+      report.reviewedBy = reviewer;
+      report.reviewedAt = new Date();
+      await reportRepo.save(report);
+
+      const billing = report.billing;
+      const store = billing.store;
+      const reportAmountUsd = parseFloat(report.amount.toString());
+      let reactivated = false;
+      let enforcedPostCutoffSuspension = false;
+      let appliedFineOnRejection = 0;
+
+      if (action.status === PaymentReportStatus.APPROVED) {
+        billing.paidAmount =
+          Math.round(
+            (parseFloat(billing.paidAmount?.toString() || '0') +
+              reportAmountUsd) *
+              100,
+          ) / 100;
+        if (billing.paidAmount >= parseFloat(billing.totalDue.toString())) {
+          billing.status = BillingStatus.PAID;
+        }
+        await billingRepo.save(billing);
+
+        // Descontar deuda de la tienda
+        const currentDebt = parseFloat(
+          store.accumulatedCommissionDebt?.toString() || '0',
+        );
+        const newDebt = Math.max(
+          0,
+          Math.round((currentDebt - reportAmountUsd) * 100) / 100,
+        );
+        store.accumulatedCommissionDebt = newDebt;
+
+        const wasSuspended = store.status === StoreStatus.SUSPENDED;
+        reactivated = wasSuspended && newDebt === 0;
+        // Si estaba suspendida por mora y saldó deuda, reactivarla
+        if (reactivated) {
+          store.status = StoreStatus.ACTIVE;
+        }
+        await storeRepo.save(store);
+      } else {
+        // Si fue rechazado, verificar si ya venció la fecha de corte (Miércoles 11:59 PM VET)
+        const now = new Date();
+        const graceEnd = billing.gracePeriodEndDate || billing.dueDate;
+        const isCutoffExpired = Boolean(graceEnd && new Date(graceEnd) <= now);
+        const settings = await this.settingsRepository.findOne({ where: {} });
+        const commissionsEnabled = settings ? settings.isEnabled : true;
+
+        if (
+          isCutoffExpired &&
+          commissionsEnabled &&
+          !store.isCommissionExempt
+        ) {
+          // Cierre de brecha antifraude: si el reporte se rechaza cuando el corte del miércoles ya pasó,
+          // aplicar de inmediato la suspensión y la multa (si aún no se había aplicado).
+          const existingFine = parseFloat(
+            billing.fineAmount?.toString() || '0',
+          );
+          if (existingFine <= 0) {
+            const commissionAmount = parseFloat(
+              (billing.commissionAmount ?? billing.totalDue ?? 0).toString(),
+            );
+            const paidAmount = parseFloat(
+              billing.paidAmount?.toString() || '0',
+            );
+            const unpaidBase = Math.max(
+              0,
+              Math.round((commissionAmount - paidAmount) * 100) / 100,
+            );
+            const fine = this.calculateFineAmount(
+              unpaidBase || commissionAmount,
+              settings,
+            );
+            appliedFineOnRejection = fine;
+            billing.fineAmount = fine;
+            billing.totalDue =
+              Math.round((commissionAmount + fine) * 100) / 100;
+
+            const currentDebt = parseFloat(
+              store.accumulatedCommissionDebt?.toString() || '0',
+            );
+            store.accumulatedCommissionDebt =
+              Math.round((currentDebt + fine) * 100) / 100;
+          }
+
+          billing.status = BillingStatus.SUSPENDED;
+          if (store.status !== StoreStatus.SUSPENDED) {
+            store.status = StoreStatus.SUSPENDED;
+            enforcedPostCutoffSuspension = true;
+          }
+          await storeRepo.save(store);
+        } else if (store.status === StoreStatus.SUSPENDED) {
+          billing.status = BillingStatus.SUSPENDED;
+        } else if (isCutoffExpired) {
+          billing.status = BillingStatus.OVERDUE;
+        } else {
+          billing.status = BillingStatus.PENDING;
+        }
+        await billingRepo.save(billing);
+      }
+
+      return {
+        report,
+        billing,
+        store,
+        reportAmountUsd,
+        reactivated,
+        enforcedPostCutoffSuspension,
+        appliedFineOnRejection,
+      };
+    };
+
+    const txResult =
+      typeof this.reportRepository.manager?.transaction === 'function'
+        ? await this.reportRepository.manager.transaction(async (manager) =>
+            runInTx(manager),
+          )
+        : await runInTx();
+
+    const {
+      report,
+      store,
+      reportAmountUsd,
+      reactivated,
+      enforcedPostCutoffSuspension,
+      appliedFineOnRejection,
+    } = txResult;
     const owner = this.resolveStoreOwner(store);
-    const reportAmountUsd = parseFloat(report.amount.toString());
     const rateContext = await this.getRateContext();
 
     if (action.status === PaymentReportStatus.APPROVED) {
-      billing.paidAmount =
-        Math.round(
-          (parseFloat(billing.paidAmount?.toString() || '0') +
-            reportAmountUsd) *
-            100,
-        ) / 100;
-      if (billing.paidAmount >= parseFloat(billing.totalDue.toString())) {
-        billing.status = BillingStatus.PAID;
-      }
-      await this.billingRepository.save(billing);
-
-      // Descontar deuda de la tienda
-      const currentDebt = parseFloat(
+      const newDebt = parseFloat(
         store.accumulatedCommissionDebt?.toString() || '0',
       );
-      const newDebt = Math.max(
-        0,
-        Math.round((currentDebt - reportAmountUsd) * 100) / 100,
-      );
-      store.accumulatedCommissionDebt = newDebt;
-
-      const wasSuspended = store.status === StoreStatus.SUSPENDED;
-      const reactivated = wasSuspended && newDebt === 0;
-      // Si estaba suspendida por mora y saldó deuda, reactivarla
-      if (reactivated) {
-        store.status = StoreStatus.ACTIVE;
-      }
-      await this.storeRepository.save(store);
-
       const paidDual = formatDualPrice(reportAmountUsd, rateContext).combined;
       const remainingDual = formatDualPrice(newDebt, rateContext).combined;
 
@@ -921,25 +1165,13 @@ export class StoreCommissionBillingService {
           .catch(() => {});
       }
     } else {
-      // Si fue rechazado, restaurar estado coherente de la factura
-      if (store.status === StoreStatus.SUSPENDED) {
-        billing.status = BillingStatus.SUSPENDED;
-      } else if (
-        billing.gracePeriodEndDate &&
-        new Date(billing.gracePeriodEndDate) < new Date()
-      ) {
-        billing.status = BillingStatus.OVERDUE;
-      } else {
-        billing.status = BillingStatus.PENDING;
-      }
-      await this.billingRepository.save(billing);
-
       const currentDebt = parseFloat(
         store.accumulatedCommissionDebt?.toString() || '0',
       );
       const reason =
         action.rejectionReason || 'No se pudo validar el comprobante.';
       const reportedDual = formatDualPrice(reportAmountUsd, rateContext).combined;
+      const debtDual = formatDualPrice(currentDebt, rateContext).combined;
 
       if (owner?.email) {
         this.mailService
@@ -954,6 +1186,9 @@ export class StoreCommissionBillingService {
           .catch(() => {});
       }
       if (owner?.id) {
+        const suspensionSuffix = enforcedPostCutoffSuspension
+          ? ` Como el plazo de gracia hasta el miércoles ya venció, tu tienda fue suspendida (saldo actual: ${debtDual}${appliedFineOnRejection > 0 ? `, incluye multa de $${appliedFineOnRejection.toFixed(2)}` : ''}).`
+          : '';
         this.notificationService
           .create({
             userId: owner.id,
@@ -961,8 +1196,10 @@ export class StoreCommissionBillingService {
             type: NotificationType.COMMISSION_PAYMENT_REVIEWED,
             targetId: report.id,
             channelType: 'COMMISSION_DEBT',
-            title: `Comprobante rechazado · ${store.name}`,
-            body: `Tu pago reportado (${reportedDual}) fue rechazado: "${reason}". Toca para enviar un comprobante corregido.`,
+            title: enforcedPostCutoffSuspension
+              ? `Comprobante rechazado y tienda suspendida · ${store.name}`
+              : `Comprobante rechazado · ${store.name}`,
+            body: `Tu pago reportado (${reportedDual}) fue rechazado: "${reason}".${suspensionSuffix} Toca para enviar un comprobante corregido.`,
           })
           .catch(() => {});
       }

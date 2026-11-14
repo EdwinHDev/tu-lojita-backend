@@ -57,4 +57,45 @@ describe('CommissionService.calculateAccruedOrderCommission', () => {
     baseOrder.status = OrderStatus.FULLY_PAID;
     expect(service.calculateAccruedOrderCommission(baseOrder)).toBe(3);
   });
+
+  it('falls back to the highest active tier when order amount exceeds finite maxAmount ceiling', async () => {
+    const mockRangeRepo = {
+      find: jest.fn().mockResolvedValue([
+        {
+          id: 'range-1',
+          minAmount: 0,
+          maxAmount: 1000,
+          singlePaymentRate: 5,
+          installmentPaymentRate: 7,
+          isActive: true,
+        },
+      ]),
+    };
+    const mockSettingsRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        isEnabled: true,
+        gracePeriodDays: 3,
+        fineValue: 10,
+      }),
+    };
+
+    const calcService = new CommissionService(
+      mockRangeRepo as any,
+      mockSettingsRepo as any,
+      {} as any,
+      {} as any,
+    );
+
+    const singleRes = await calcService.calculateCommission(1500, false, {
+      id: 'st-1',
+      isCommissionExempt: false,
+    } as any);
+    expect(singleRes).toEqual({ rate: 5, commissionAmount: 75 });
+
+    const instRes = await calcService.calculateCommission(1500, true, {
+      id: 'st-1',
+      isCommissionExempt: false,
+    } as any);
+    expect(instRes).toEqual({ rate: 7, commissionAmount: 105 });
+  });
 });
