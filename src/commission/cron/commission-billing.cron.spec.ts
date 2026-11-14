@@ -193,6 +193,53 @@ describe('CommissionBillingCron', () => {
         targetId: 'bill-active',
         storeId: 'store-a',
         type: NotificationType.COMMISSION_DEBT_REMINDER,
+        body: expect.stringMatching(/hasta 2 horas.*última hora|última hora.*hasta 2 horas/i),
+      }),
+    );
+  });
+
+  it('sends Wednesday 18:00 VET final pre-cutoff warning with 2-hour verification SLA and advance-payment alert', async () => {
+    // Wednesday 2026-11-11 18:00 VET (22:00 UTC)
+    jest.setSystemTime(new Date('2026-11-11T22:00:00.000Z'));
+
+    mockBillingRepo.find.mockResolvedValueOnce([
+      {
+        id: 'bill-wed',
+        commissionAmount: 50,
+        totalDue: 50,
+        paidAmount: 0,
+        dueDate: new Date('2026-11-12T03:59:59.000Z'),
+        gracePeriodEndDate: new Date('2026-11-12T03:59:59.000Z'),
+        status: BillingStatus.PENDING,
+        store: {
+          id: 'store-wed',
+          name: 'Tienda Miércoles',
+          status: StoreStatus.ACTIVE,
+          isCommissionExempt: false,
+          owner: { id: 'user-wed', email: 'wed@example.com' },
+        },
+      },
+    ]);
+
+    await cron.handleWednesdayAfternoonPreCutoffReminder();
+
+    expect(mockMailService.sendCommissionGraceReminder).toHaveBeenCalledWith(
+      'wed@example.com',
+      'Tienda Miércoles',
+      50,
+      expect.objectContaining({
+        daysRemaining: 0,
+        finePreviewAmount: 5,
+        isFinalCutoffNotice: true,
+      }),
+    );
+    expect(mockNotificationService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-wed',
+        storeId: 'store-wed',
+        targetId: 'bill-wed',
+        type: NotificationType.COMMISSION_DEBT_REMINDER,
+        body: expect.stringMatching(/con anticipación.*última hora.*hasta 2 horas/i),
       }),
     );
   });

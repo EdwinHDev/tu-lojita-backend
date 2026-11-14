@@ -425,6 +425,11 @@ export class CommissionBillingCron {
               ? 'Queda 1 día (D-1) antes del corte'
               : `En gracia hasta el miércoles (D-${daysRemaining})`;
 
+        const body =
+          daysRemaining === 1
+            ? `Saldo pendiente: ${amountDual} (corte mañana miércoles ${dueDateLabel} a las 11:59 PM). Evita pagar a última hora y paga con anticipación para no recibir multa de ${fineDual}: las comprobaciones de pago pueden tardar hasta 2 horas.`
+            : `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`;
+
         await this.notificationService.create({
           userId: owner.id,
           storeId: store.id,
@@ -432,7 +437,7 @@ export class CommissionBillingCron {
           targetId: billing.id,
           channelType: 'COMMISSION_DEBT',
           title: `${countdownLabel} · Comisiones ${store.name}`,
-          body: `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`,
+          body,
         });
       }
     }
@@ -717,6 +722,7 @@ export class CommissionBillingCron {
             dueDate: new Date(graceEnd),
             finePreviewAmount: finePreview,
             paymentMethodsSummary,
+            isFinalCutoffNotice: true,
           },
         );
       }
@@ -728,8 +734,8 @@ export class CommissionBillingCron {
           type: NotificationType.COMMISSION_DEBT_REMINDER,
           targetId: billing.id,
           channelType: 'COMMISSION_DEBT',
-          title: `¡Últimas horas antes del corte (11:59 PM)! · ${store.name}`,
-          body: `Hoy miércoles a las 11:59 PM se ejecuta el corte. Paga tu deuda de ${amountDual} ahora para evitar la suspensión de tu tienda y multa de ${fineDual}.`,
+          title: `¡Último aviso antes del corte (11:59 PM)! · ${store.name}`,
+          body: `Hoy miércoles a las 11:59 PM se ejecuta el corte. Paga tu deuda de ${amountDual} con anticipación y evita pagar a última hora: las comprobaciones de pago pueden tardar hasta 2 horas. Evita la suspensión y multa de ${fineDual}.`,
         });
       }
     }

@@ -769,6 +769,7 @@ export class MailService {
       dueDate?: Date;
       finePreviewAmount?: number;
       paymentMethodsSummary?: string[];
+      isFinalCutoffNotice?: boolean;
     },
   ) {
     try {
@@ -780,6 +781,9 @@ export class MailService {
           ? formatDualPrice(options.finePreviewAmount, rateContext)
           : null;
       const daysRemaining = options?.daysRemaining;
+      const isFinalCutoffNotice = Boolean(options?.isFinalCutoffNotice);
+      const showVerificationSlaWarning =
+        daysRemaining === 1 || isFinalCutoffNotice;
       const dueDateLabel = options?.dueDate
         ? formatDateInTimezone(options.dueDate)
         : null;
@@ -793,8 +797,12 @@ export class MailService {
       );
       const safeStoreName = this.escapeHtml(storeName);
 
-      let headline = 'Período de Gracia por Vencer Hoy';
-      let subject = `Recordatorio: Hoy vence el plazo de pago de comisiones - ${storeName}`;
+      let headline = isFinalCutoffNotice
+        ? 'Último aviso antes del corte de hoy (11:59 PM)'
+        : 'Período de Gracia por Vencer Hoy';
+      let subject = isFinalCutoffNotice
+        ? `Último aviso pre-corte: Paga tus comisiones con anticipación (${amountDual.combined}) - ${storeName}`
+        : `Recordatorio: Hoy vence el plazo de pago de comisiones - ${storeName}`;
       let leadText = `Te recordamos que hoy a las <strong>11:59 PM</strong> finaliza el período de gracia para liquidar las comisiones pendientes por un monto de <strong>${amountDual.combined}</strong>.`;
 
       if (typeof daysRemaining === 'number' && daysRemaining > 0) {
@@ -811,6 +819,16 @@ export class MailService {
         }${dueDateLabel ? ` (fecha límite: <strong>${this.escapeHtml(dueDateLabel)}</strong>)` : ''}.`;
       }
 
+      const slaWarningText = showVerificationSlaWarning
+        ? '\nIMPORTANTE: Evita pagar a última hora y realiza tu pago con anticipación para evitar multas o suspensión. Las comprobaciones de pago pueden tardar hasta 2 horas.'
+        : '';
+      const slaWarningHtml = showVerificationSlaWarning
+        ? `<div style="margin: 16px 0; padding: 12px 14px; border-radius: 8px; background-color: #fef2f2; border: 1px solid #fecaca;">
+              <p style="margin: 0 0 4px 0; color: #991b1b; font-size: 13px; font-weight: 700;">Evita pagar a última hora</p>
+              <p style="margin: 0; color: #7f1d1d; font-size: 13px; line-height: 1.5;">Realiza y reporta tu pago con anticipación: <strong>las comprobaciones de pago pueden tardar hasta 2 horas</strong>. Evita esperar a última hora antes de las 11:59 PM para prevenir multas y la suspensión automática de tu tienda.</p>
+            </div>`
+        : '';
+
       const text = `Hola, equipo de ${storeName},\n\n${
         typeof daysRemaining === 'number' && daysRemaining > 0
           ? `Faltan ${daysRemaining} ${daysRemaining === 1 ? 'día' : 'días'} para que venza tu período de gracia de comisiones por ${amountDual.combined}${dueDateLabel ? ` (fecha límite: ${dueDateLabel})` : ''}.`
@@ -819,7 +837,7 @@ export class MailService {
         fineDual
           ? `\nSi no reportas tu pago a tiempo se aplicará una multa por mora de ${fineDual.combined} y tu tienda será suspendida.`
           : ''
-      }\nReporta tu pago a tiempo desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
+      }${slaWarningText}\nReporta tu pago a tiempo desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
       await this.mailerService.sendMail({
         to: email,
         subject,
@@ -835,6 +853,7 @@ export class MailService {
                 ${amountDual.combined}
               </span>
             </div>
+            ${slaWarningHtml}
             ${
               fineDual
                 ? `<p style="color: #9a3412; font-size: 13px; line-height: 1.5;">Recargo automático por mora al vencer el plazo: <strong>${fineDual.combined}</strong> (además de suspensión temporal del catálogo).</p>`
