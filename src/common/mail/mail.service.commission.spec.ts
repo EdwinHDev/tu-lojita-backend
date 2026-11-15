@@ -48,11 +48,13 @@ describe('MailService commission & reactivation email templates', () => {
     expect(mockMailerService.sendMail).toHaveBeenCalledTimes(1);
     const call = mockMailerService.sendMail.mock.calls[0][0];
     expect(call.to).toBe('tienda@example.com');
-    expect(call.subject).toContain('Recordatorio Pre-Corte');
+    expect(call.subject).toContain('Tu período de pago abre este lunes');
     expect(call.subject).toContain('$18.00');
-    expect(call.html).toContain('4 días de gracia');
+    expect(call.html).toContain('4 días');
+    expect(call.html).toContain('al menos 6 horas antes');
     expect(call.html).toContain('Pago Móvil: Banesco');
     expect(call.text).toContain('$18.00');
+    expect(call.text.toLowerCase()).not.toContain('se vence');
   });
 
   it('renders dynamic grace countdown and fine preview in grace reminder email', async () => {
@@ -63,9 +65,10 @@ describe('MailService commission & reactivation email templates', () => {
     });
 
     const call = mockMailerService.sendMail.mock.calls[0][0];
-    expect(call.subject).toContain('Quedan 2 días');
-    expect(call.html).toContain('Faltan <strong>2 días</strong>');
+    expect(call.subject).toContain('Período de pago Lun–Mié activo');
+    expect(call.html).toContain('<strong>3 días</strong>');
     expect(call.html).toContain('$5.00');
+    expect(call.text).toContain('al menos 6 horas antes');
     expect(call.text).toContain('$25.00');
   });
 

@@ -128,6 +128,7 @@ export class StoreCommissionBillingService {
         isEnabled: false,
         gracePeriodDays: 3,
         fineValue: 10.0,
+        paymentConfirmationBufferHours: 5,
       });
       await this.settingsRepository.save(settings);
     }
@@ -161,11 +162,19 @@ export class StoreCommissionBillingService {
   }
 
   async updateSettings(updateDto: Partial<CommissionSettings>) {
+    const sanitized: Partial<CommissionSettings> = { ...updateDto };
+    if (updateDto.paymentConfirmationBufferHours !== undefined) {
+      const parsed = Math.trunc(Number(updateDto.paymentConfirmationBufferHours));
+      sanitized.paymentConfirmationBufferHours = Number.isFinite(parsed)
+        ? Math.min(24, Math.max(0, parsed))
+        : 5;
+    }
+
     let settings = await this.settingsRepository.findOne({ where: {} });
     if (!settings) {
-      settings = this.settingsRepository.create(updateDto);
+      settings = this.settingsRepository.create(sanitized);
     } else {
-      Object.assign(settings, updateDto);
+      Object.assign(settings, sanitized);
     }
     return this.settingsRepository.save(settings);
   }
@@ -747,6 +756,8 @@ export class StoreCommissionBillingService {
         gracePeriodDays: settings?.gracePeriodDays ?? 3,
         fineType: settings?.fineType ?? FineType.PERCENTAGE,
         fineValue: parseFloat(settings?.fineValue?.toString() || '10'),
+        paymentConfirmationBufferHours:
+          settings?.paymentConfirmationBufferHours ?? 5,
       },
       platformPaymentMethods,
       suspensionInfo: {

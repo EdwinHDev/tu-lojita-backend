@@ -110,6 +110,99 @@ export class CommissionBillingCron {
     return count > 0;
   }
 
+  private resolveBufferHours(settings?: CommissionSettings | null): number {
+    const raw = settings?.paymentConfirmationBufferHours;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return 5;
+    }
+    return Math.max(0, Math.min(24, Math.round(raw)));
+  }
+
+  private resolveRecommendedAdvanceHours(bufferHours: number): number {
+    return Math.max(6, bufferHours);
+  }
+
+  private buildGraceReminderNotification(params: {
+    storeName: string;
+    amountDual: string;
+    fineDual: string;
+    dueDateLabel: string;
+    daysRemaining: number;
+    bufferHours: number;
+  }): { title: string; body: string } {
+    const {
+      storeName,
+      amountDual,
+      fineDual,
+      dueDateLabel,
+      daysRemaining,
+      bufferHours,
+    } = params;
+    const recommendedHours = this.resolveRecommendedAdvanceHours(bufferHours);
+    const confirmationMargin =
+      bufferHours > 0
+        ? ` (los pagos se confirman manualmente y requieren al menos ${bufferHours} h de margen)`
+        : ' (los pagos requieren confirmación administrativa manual)';
+
+    if (daysRemaining <= 0) {
+      return {
+        title: `Hoy miércoles cierra tu ventana de pago (11:59 PM VET) · ${storeName}`,
+        body: `Saldo pendiente: ${amountDual}. Intenta pagar y reportar al menos ${recommendedHours} horas antes del cierre${confirmationMargin}. Si no se logra confirmar antes de las 11:59 PM VET, se aplicará un recargo de ${fineDual} y una pausa temporal.`,
+      };
+    }
+
+    if (daysRemaining === 1) {
+      return {
+        title: `Mañana miércoles cierra tu período de pago · ${storeName}`,
+        body: `Saldo pendiente: ${amountDual} (cierre mañana miércoles ${dueDateLabel} a las 11:59 PM VET). Te sugerimos pagar al menos ${recommendedHours} horas antes${confirmationMargin} para evitar recargos de ${fineDual} y pausas temporales.`,
+      };
+    }
+
+    return {
+      title: `Período de pago Lun–Mié abierto · ${storeName}`,
+      body: `Saldo pendiente: ${amountDual} (cierra el miércoles ${dueDateLabel} a las 11:59 PM VET). Tienes estos días para pagar con calma; recuerda reportar tu comprobante al menos ${recommendedHours} horas antes del cierre para evitar recargos de ${fineDual}.`,
+    };
+  }
+
+  /**
+   * Un reporte PENDING_REVIEW protege del corte automático solo si se envió al menos
+   * `bufferHours` horas antes de `cutoffDate` (ventana de confirmación manual).
+   * Quienes reportan dentro del margen final igual se suspenden y multan al cierre
+   * si el administrador aún no ha confirmado el pago a las 23:59 VET.
+   */
+  private async hasProtectedPendingPaymentReport(
+    storeId: string,
+    cutoffDate: Date | null | undefined,
+    bufferHours: number,
+  ): Promise<boolean> {
+    if (bufferHours <= 0 || !cutoffDate) {
+      return this.hasPendingPaymentReport(storeId);
+    }
+
+    if (typeof this.reportRepository.find !== 'function') {
+      return this.hasPendingPaymentReport(storeId);
+    }
+
+    const reports = await this.reportRepository.find({
+      where: {
+        billing: { store: { id: storeId } },
+        status: PaymentReportStatus.PENDING_REVIEW,
+      },
+      order: { createdAt: 'ASC' },
+    });
+    if (!reports || reports.length === 0) {
+      return false;
+    }
+
+    const bufferDeadlineMs =
+      new Date(cutoffDate).getTime() - bufferHours * 3_600_000;
+
+    return reports.some((report) => {
+      if (!report.createdAt) return true;
+      return new Date(report.createdAt).getTime() <= bufferDeadlineMs;
+    });
+  }
+
   private getCaracasDayOfWeek(date: Date = new Date()): number {
     const loc = getLocalDate(date, CARACAS_TZ);
     return new Date(Date.UTC(loc.year, loc.month, loc.day)).getUTCDay();
@@ -308,8 +401,11 @@ export class CommissionBillingCron {
       if (await this.hasPendingPaymentReport(store.id)) continue;
 
       const owner = this.resolveStoreOwner(store);
+      const bufferHours = this.resolveBufferHours(settings);
+      const recommendedHours = this.resolveRecommendedAdvanceHours(bufferHours);
       const finePreview = this.calculateFineAmount(debt, settings);
       const amountDual = formatDualPrice(debt, rateContext).combined;
+      const fineDual = formatDualPrice(finePreview, rateContext).combined;
       const dueDateLabel = formatDateInTimezone(dueDate, CARACAS_TZ);
 
       if (owner?.email) {
@@ -322,6 +418,7 @@ export class CommissionBillingCron {
             gracePeriodDays,
             finePreviewAmount: finePreview,
             paymentMethodsSummary,
+            bufferHours,
           },
         );
       }
@@ -333,8 +430,8 @@ export class CommissionBillingCron {
           type: NotificationType.COMMISSION_DEBT_REMINDER,
           targetId: savedBilling.id,
           channelType: 'COMMISSION_DEBT',
-          title: `Cobro de comisiones (Gracia hasta el miércoles) · ${store.name}`,
-          body: `Debes ${amountDual} por comisiones. Estás en período de gracia desde hoy lunes hasta el miércoles (${dueDateLabel}) antes del corte. Paga a tiempo para evitar la suspensión de tu tienda.`,
+          title: `Ventana de pago abierta (Lun–Mié) · ${store.name}`,
+          body: `Comisiones acumuladas: ${amountDual}. Ya inició tu período semanal de pago de lunes a miércoles (cierra el ${dueDateLabel} a las 11:59 PM VET). Intenta pagar al menos ${recommendedHours} horas antes para confirmar tu comprobante a tiempo y evitar recargos de ${fineDual}.`,
         });
         notifiedStores++;
       }
@@ -363,6 +460,8 @@ export class CommissionBillingCron {
     const rateContext = await this.getRateContext();
     const paymentMethodsSummary = await this.getPaymentMethodsSummary();
     const gracePeriodDays = settings.gracePeriodDays || 3;
+    const bufferHours = this.resolveBufferHours(settings);
+    const recommendedHours = this.resolveRecommendedAdvanceHours(bufferHours);
 
     const coveredStoreIds = new Set<string>();
 
@@ -413,22 +512,20 @@ export class CommissionBillingCron {
             dueDate: new Date(graceEnd),
             finePreviewAmount: finePreview,
             paymentMethodsSummary,
+            bufferHours,
           },
         );
       }
 
       if (owner?.id) {
-        const countdownLabel =
-          daysRemaining === 0
-            ? '¡Hoy miércoles 11:59 PM es el corte!'
-            : daysRemaining === 1
-              ? 'Queda 1 día (D-1) antes del corte'
-              : `En gracia hasta el miércoles (D-${daysRemaining})`;
-
-        const body =
-          daysRemaining === 1
-            ? `Saldo pendiente: ${amountDual} (corte mañana miércoles ${dueDateLabel} a las 11:59 PM). Evita pagar a última hora y paga con anticipación para no recibir multa de ${fineDual}: las comprobaciones de pago pueden tardar hasta 2 horas.`
-            : `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`;
+        const reminderCopy = this.buildGraceReminderNotification({
+          storeName: store.name,
+          amountDual,
+          fineDual,
+          dueDateLabel,
+          daysRemaining,
+          bufferHours,
+        });
 
         await this.notificationService.create({
           userId: owner.id,
@@ -436,8 +533,8 @@ export class CommissionBillingCron {
           type: NotificationType.COMMISSION_DEBT_REMINDER,
           targetId: billing.id,
           channelType: 'COMMISSION_DEBT',
-          title: `${countdownLabel} · Comisiones ${store.name}`,
-          body,
+          title: reminderCopy.title,
+          body: reminderCopy.body,
         });
       }
     }
@@ -502,17 +599,20 @@ export class CommissionBillingCron {
               dueDate: cutoffDate,
               finePreviewAmount: finePreview,
               paymentMethodsSummary,
+              bufferHours,
             },
           );
         }
 
         if (owner?.id) {
-          const countdownLabel =
-            daysRemaining === 0
-              ? '¡Hoy miércoles 11:59 PM es el corte!'
-              : daysRemaining === 1
-                ? 'Queda 1 día (D-1) antes del corte'
-                : `En gracia hasta el miércoles (D-${daysRemaining})`;
+          const reminderCopy = this.buildGraceReminderNotification({
+            storeName: store.name,
+            amountDual,
+            fineDual,
+            dueDateLabel,
+            daysRemaining,
+            bufferHours,
+          });
 
           await this.notificationService.create({
             userId: owner.id,
@@ -520,8 +620,8 @@ export class CommissionBillingCron {
             type: NotificationType.COMMISSION_DEBT_REMINDER,
             targetId: savedBilling.id,
             channelType: 'COMMISSION_DEBT',
-            title: `${countdownLabel} · Comisiones ${store.name}`,
-            body: `Saldo pendiente: ${amountDual} (gracia de lunes a miércoles; corte el ${dueDateLabel} a las 11:59 PM). Evita la suspensión de tu tienda y multa de ${fineDual}. Toca para ver cuentas y reportar tu pago.`,
+            title: reminderCopy.title,
+            body: reminderCopy.body,
           });
         }
       }
@@ -647,6 +747,7 @@ export class CommissionBillingCron {
             cutDateLabel: cutLabel,
             gracePeriodDays,
             paymentMethodsSummary,
+            bufferHours,
           });
         }
 
@@ -657,8 +758,8 @@ export class CommissionBillingCron {
             type: NotificationType.COMMISSION_DEBT_REMINDER,
             targetId: precutTargetId,
             channelType: 'COMMISSION_DEBT',
-            title: `Próximo cobro semanal de comisiones · ${store.name}`,
-            body: `Acumulas ${amountDual} por ventas recientes. El cobro inicia ${cutLabel} (${gracePeriodDays} días de gracia hasta el miércoles antes del corte). Toca para consultar cuentas o adelantar tu pago.`,
+            title: `Período de pago abre ${cutLabel} · ${store.name}`,
+            body: `Acumulas ${amountDual} en comisiones recientes. ${cutLabel === 'mañana lunes' ? 'Mañana lunes' : 'Este lunes'} inicia tu período amigable de pago de lunes a miércoles (${gracePeriodDays} días para pagar sin recargos ni pausas). Cierra el miércoles 11:59 PM VET; te sugerimos pagar al menos ${recommendedHours} horas antes para confirmar tu comprobante a tiempo.`,
           });
         }
       }
@@ -707,6 +808,8 @@ export class CommissionBillingCron {
       if (await this.alreadyNotifiedToday(billing.id, sixHoursAgo)) continue;
 
       const owner = this.resolveStoreOwner(store);
+      const bufferHours = this.resolveBufferHours(settings);
+      const recommendedHours = this.resolveRecommendedAdvanceHours(bufferHours);
       const graceEnd = billing.gracePeriodEndDate || billing.dueDate;
       const finePreview = this.calculateFineAmount(remainingDue, settings);
       const amountDual = formatDualPrice(remainingDue, rateContext).combined;
@@ -723,6 +826,7 @@ export class CommissionBillingCron {
             finePreviewAmount: finePreview,
             paymentMethodsSummary,
             isFinalCutoffNotice: true,
+            bufferHours,
           },
         );
       }
@@ -734,8 +838,8 @@ export class CommissionBillingCron {
           type: NotificationType.COMMISSION_DEBT_REMINDER,
           targetId: billing.id,
           channelType: 'COMMISSION_DEBT',
-          title: `¡Último aviso antes del corte (11:59 PM)! · ${store.name}`,
-          body: `Hoy miércoles a las 11:59 PM se ejecuta el corte. Paga tu deuda de ${amountDual} con anticipación y evita pagar a última hora: las comprobaciones de pago pueden tardar hasta 2 horas. Evita la suspensión y multa de ${fineDual}.`,
+          title: `Aviso amistoso: Cierre hoy 11:59 PM VET · ${store.name}`,
+          body: `Tu saldo pendiente es ${amountDual}. Si aún no reportas tu pago, hazlo cuanto antes: cada comprobante requiere confirmación manual antes de las 11:59 PM VET (idealmente con al menos ${recommendedHours} horas de anticipación) para evitar un recargo de ${fineDual} y una pausa temporal.`,
         });
       }
     }
@@ -758,6 +862,7 @@ export class CommissionBillingCron {
 
     const rateContext = await this.getRateContext();
     const paymentMethodsSummary = await this.getPaymentMethodsSummary();
+    const bufferHours = this.resolveBufferHours(settings);
 
     const overdueBillings = await this.billingRepository.find({
       where: {
@@ -773,7 +878,16 @@ export class CommissionBillingCron {
     for (const billing of overdueBillings) {
       const store = billing.store;
       if (!store || store.isCommissionExempt) continue;
-      if (await this.hasPendingPaymentReport(store.id)) continue;
+      const cutoffDate = billing.gracePeriodEndDate ?? billing.dueDate;
+      if (
+        await this.hasProtectedPendingPaymentReport(
+          store.id,
+          cutoffDate,
+          bufferHours,
+        )
+      ) {
+        continue;
+      }
 
       const commissionAmount = parseFloat(billing.commissionAmount.toString());
       const paidAmount = parseFloat(billing.paidAmount?.toString() || '0');

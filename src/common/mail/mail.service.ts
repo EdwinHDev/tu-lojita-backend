@@ -638,6 +638,7 @@ export class MailService {
       gracePeriodDays?: number;
       finePreviewAmount?: number;
       paymentMethodsSummary?: string[];
+      bufferHours?: number;
     },
   ) {
     try {
@@ -645,6 +646,8 @@ export class MailService {
       const dateFormatted = formatDateInTimezone(new Date());
       const amountDual = formatDualPrice(amount, rateContext);
       const graceDays = options?.gracePeriodDays ?? 3;
+      const bufferHours = Math.max(0, Math.round(options?.bufferHours ?? 5));
+      const recommendedAdvanceHours = Math.max(6, bufferHours);
       const fineDual =
         options?.finePreviewAmount && options.finePreviewAmount > 0
           ? formatDualPrice(options.finePreviewAmount, rateContext)
@@ -659,11 +662,11 @@ export class MailService {
       );
       const safeStoreName = this.escapeHtml(storeName);
 
-      const subject = `Liquidación Semanal de Comisiones (${amountDual.combined}) - ${storeName}`;
+      const subject = `Ventana de pago semanal abierta (${amountDual.combined}) - ${storeName}`;
       const fineText = fineDual
-        ? `\nRecargo estimado por mora tras el vencimiento: ${fineDual.combined}.`
+        ? `\nSi al cierre no hay un pago confirmado a tiempo, se aplicará una pausa temporal en tu tienda y un recargo de ${fineDual.combined}.`
         : '';
-      const text = `Estimado equipo de ${storeName},\n\nSe ha emitido el corte semanal de comisiones por un monto de ${amountDual.combined}.\nFecha límite de pago (${graceDays} ${graceDays === 1 ? 'día' : 'días'} de gracia): ${formatDateInTimezone(dueDate)}.${fineText}\n\nIngresa a Tu Lojita Empresa -> Deudas con la Plataforma para consultar las cuentas oficiales y reportar tu comprobante.\n\nTu Lojita Finanzas`;
+      const text = `Hola, equipo de ${storeName},\n\nYa inició tu período de pago semanal de lunes a miércoles por ${amountDual.combined}.\nCierre de la ventana de pago (${graceDays} ${graceDays === 1 ? 'día' : 'días'}): ${formatDateInTimezone(dueDate)} a las 11:59 PM VET.\nTe recomendamos reportar tu pago al menos ${recommendedAdvanceHours} horas antes del cierre para que podamos confirmar tu comprobante a tiempo${bufferHours > 0 ? ` (margen mínimo de confirmación: ${bufferHours} h)` : ''}.${fineText}\n\nIngresa a Tu Lojita Empresa -> Deudas con la Plataforma para consultar las cuentas oficiales y reportar tu comprobante.\n\nTu Lojita Finanzas`;
       await this.mailerService.sendMail({
         to: email,
         subject,
@@ -671,18 +674,19 @@ export class MailService {
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
             ${issuanceNoticeHtml}
-            <h2 style="color: #1e293b; margin-bottom: 8px;">Corte Semanal de Comisiones por Ventas</h2>
-            <p style="color: #64748b; font-size: 15px;">Estimado equipo de <strong>${safeStoreName}</strong>,</p>
-            <p style="color: #334155; font-size: 15px; line-height: 1.5;">Se ha emitido el corte de comisiones correspondiente a las ventas procesadas en tu tienda. El total liquidado es:</p>
+            <h2 style="color: #1e293b; margin-bottom: 8px;">Ventana de Pago Semanal Abierta (Lun–Mié)</h2>
+            <p style="color: #64748b; font-size: 15px;">Hola, equipo de <strong>${safeStoreName}</strong>,</p>
+            <p style="color: #334155; font-size: 15px; line-height: 1.5;">Tu período semanal para ponerte al día con las comisiones por ventas ya está abierto de <strong>lunes a miércoles</strong>. El total correspondiente es:</p>
             <div style="margin: 24px 0; text-align: center;">
               <span style="display: inline-block; font-size: 26px; font-weight: 800; color: #0284c7; background-color: #f0f9ff; padding: 12px 24px; border-radius: 8px; border: 1px dashed #38bdf8;">
                 ${amountDual.combined}
               </span>
             </div>
-            <p style="color: #334155; font-size: 14px;">Fecha límite de pago (${graceDays} ${graceDays === 1 ? 'día' : 'días'} de gracia): <strong>${formatDateInTimezone(dueDate)}</strong>.</p>
+            <p style="color: #334155; font-size: 14px;">Cierre del período de pago (${graceDays} ${graceDays === 1 ? 'día' : 'días'}): <strong>${formatDateInTimezone(dueDate)} a las 11:59 PM VET</strong>.</p>
+            <p style="color: #475569; font-size: 13px; line-height: 1.5;"><strong>Consejo importante:</strong> Los pagos se confirman manualmente, así que procura pagar <strong>al menos ${recommendedAdvanceHours} horas antes</strong> del cierre${bufferHours > 0 ? ` (se requiere enviar el comprobante al menos ${bufferHours} h antes para garantizar cobertura previa al corte)` : ''}.</p>
             ${
               fineDual
-                ? `<p style="color: #b45309; font-size: 13px;">Si no se registra el pago antes del vencimiento, la tienda será suspendida temporalmente y se aplicará un recargo de mora de <strong>${fineDual.combined}</strong>.</p>`
+                ? `<p style="color: #b45309; font-size: 13px;">Si al finalizar el miércoles a las 11:59 PM VET tu pago no logra confirmarse a tiempo, la tienda entrará en pausa temporal y se sumará un recargo de <strong>${fineDual.combined}</strong>.</p>`
                 : ''
             }
             ${this.renderCommissionPaymentStepsHtml(options?.paymentMethodsSummary)}
@@ -707,6 +711,7 @@ export class MailService {
     cutDateLabel?: string;
     gracePeriodDays?: number;
     paymentMethodsSummary?: string[];
+    bufferHours?: number;
   }) {
     try {
       const rateContext = await this.getExchangeRateContext();
@@ -725,10 +730,12 @@ export class MailService {
       );
       const cutLabel = params.cutDateLabel || 'este lunes';
       const graceDays = params.gracePeriodDays ?? 3;
+      const bufferHours = Math.max(0, Math.round(params.bufferHours ?? 5));
+      const recommendedAdvanceHours = Math.max(6, bufferHours);
       const safeStoreName = this.escapeHtml(params.storeName);
 
-      const subject = `Recordatorio Pre-Corte: Comisiones acumuladas (${amountDual.combined}) - ${params.storeName}`;
-      const text = `Hola, equipo de ${params.storeName},\n\nTienes un saldo acumulado de comisiones por ${amountDual.combined}.\nEl corte semanal se generará ${cutLabel} (con ${graceDays} ${graceDays === 1 ? 'día' : 'días'} de gracia).\nPuedes revisar las cuentas oficiales y adelantar o planificar tu pago desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
+      const subject = `Tu período de pago abre ${cutLabel} (${amountDual.combined}) - ${params.storeName}`;
+      const text = `Hola, equipo de ${params.storeName},\n\nTienes un saldo acumulado de comisiones por ${amountDual.combined}.\nQueremos recordarte con calma que ${cutLabel} inicia tu ventana de pago semanal de lunes a miércoles (${graceDays} ${graceDays === 1 ? 'día' : 'días'} para pagar sin interrupciones ni recargos).\nEl período cierra el miércoles a las 11:59 PM VET. Como los pagos deben confirmarse manualmente, te recomendamos pagar al menos ${recommendedAdvanceHours} horas antes del cierre para evitar recargos y la pausa temporal de tu tienda.\nPuedes revisar las cuentas oficiales desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
       await this.mailerService.sendMail({
         to: params.email,
         subject,
@@ -736,15 +743,15 @@ export class MailService {
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #bae6fd; border-radius: 12px; background-color: #f8fafc;">
             ${issuanceNoticeHtml}
-            <h2 style="color: #0369a1; margin-bottom: 8px;">Aviso Pre-Corte Semanal de Comisiones</h2>
+            <h2 style="color: #0369a1; margin-bottom: 8px;">Tu período de pago abre ${this.escapeHtml(cutLabel)}</h2>
             <p style="color: #334155; font-size: 15px;">Hola, equipo de <strong>${safeStoreName}</strong>,</p>
-            <p style="color: #334155; font-size: 15px; line-height: 1.5;">Te recordamos que tu tienda acumula comisiones por ventas realizadas esta semana. El próximo corte se emitirá <strong>${this.escapeHtml(cutLabel)}</strong>:</p>
+            <p style="color: #334155; font-size: 15px; line-height: 1.5;">Tu tienda acumula comisiones por ventas recientes. Te avisamos con anticipación que <strong>${this.escapeHtml(cutLabel)} inicia el período semanal de cobro</strong> (no se suspende ni vence nada el lunes):</p>
             <div style="margin: 20px 0; text-align: center;">
               <span style="display: inline-block; font-size: 24px; font-weight: 800; color: #0369a1; background-color: #e0f2fe; padding: 12px 24px; border-radius: 8px; border: 1px solid #7dd3fc;">
                 ${amountDual.combined}
               </span>
             </div>
-            <p style="color: #475569; font-size: 14px; line-height: 1.5;">Tras el corte tendrás <strong>${graceDays} ${graceDays === 1 ? 'día' : 'días'} de gracia</strong> para reportar el comprobante sin interrupciones en tu catálogo.</p>
+            <p style="color: #475569; font-size: 14px; line-height: 1.5;">Tendrás de <strong>lunes a miércoles</strong> (${graceDays} ${graceDays === 1 ? 'día' : 'días'}) para reportar tu comprobante con tranquilidad. El miércoles a las <strong>11:59 PM VET</strong> vence el plazo; procura pagar <strong>al menos ${recommendedAdvanceHours} horas antes</strong> porque los pagos requieren confirmación manual y, si no logran confirmarse a tiempo, se aplicará un recargo y tu tienda quedará en pausa temporal.</p>
             ${this.renderCommissionPaymentStepsHtml(params.paymentMethodsSummary)}
             <hr style="border: none; border-top: 1px solid #cbd5e1; margin: 24px 0;" />
             <p style="color: #64748b; font-size: 12px; text-align: center;">Tu Lojita © 2026 - Cobranzas & Finanzas</p>
@@ -770,6 +777,7 @@ export class MailService {
       finePreviewAmount?: number;
       paymentMethodsSummary?: string[];
       isFinalCutoffNotice?: boolean;
+      bufferHours?: number;
     },
   ) {
     try {
@@ -782,8 +790,10 @@ export class MailService {
           : null;
       const daysRemaining = options?.daysRemaining;
       const isFinalCutoffNotice = Boolean(options?.isFinalCutoffNotice);
+      const bufferHours = Math.max(0, Math.round(options?.bufferHours ?? 5));
+      const recommendedAdvanceHours = Math.max(6, bufferHours);
       const showVerificationSlaWarning =
-        daysRemaining === 1 || isFinalCutoffNotice;
+        daysRemaining === 0 || daysRemaining === 1 || isFinalCutoffNotice;
       const dueDateLabel = options?.dueDate
         ? formatDateInTimezone(options.dueDate)
         : null;
@@ -798,46 +808,53 @@ export class MailService {
       const safeStoreName = this.escapeHtml(storeName);
 
       let headline = isFinalCutoffNotice
-        ? 'Último aviso antes del corte de hoy (11:59 PM)'
-        : 'Período de Gracia por Vencer Hoy';
+        ? 'Último aviso amistoso: Cierre hoy a las 11:59 PM VET'
+        : 'Hoy miércoles cierra tu ventana de pago (11:59 PM VET)';
       let subject = isFinalCutoffNotice
-        ? `Último aviso pre-corte: Paga tus comisiones con anticipación (${amountDual.combined}) - ${storeName}`
-        : `Recordatorio: Hoy vence el plazo de pago de comisiones - ${storeName}`;
-      let leadText = `Te recordamos que hoy a las <strong>11:59 PM</strong> finaliza el período de gracia para liquidar las comisiones pendientes por un monto de <strong>${amountDual.combined}</strong>.`;
+        ? `Cierre hoy 11:59 PM VET: Paga tus comisiones con anticipación (${amountDual.combined}) - ${storeName}`
+        : `Recordatorio amistoso: Hoy miércoles cierra tu período de pago (${amountDual.combined}) - ${storeName}`;
+      let leadText = `Tu período semanal de pago cierra <strong>hoy miércoles a las 11:59 PM VET</strong>. Tu saldo pendiente es de <strong>${amountDual.combined}</strong>.`;
 
       if (typeof daysRemaining === 'number' && daysRemaining > 0) {
         const dayWord = daysRemaining === 1 ? 'día' : 'días';
         headline =
           daysRemaining === 1
-            ? 'Último día antes del vencimiento mañana'
-            : `Faltan ${daysRemaining} ${dayWord} del período de gracia`;
-        subject = `Recordatorio (Queda${daysRemaining === 1 ? '' : 'n'} ${daysRemaining} ${dayWord}): Comisiones pendientes (${amountDual.combined}) - ${storeName}`;
-        leadText = `Tienes un saldo de comisiones pendiente por <strong>${amountDual.combined}</strong>. ${
+            ? 'Mañana miércoles cierra tu ventana de pago'
+            : `Ventana de pago Lun–Mié activa (${daysRemaining} ${dayWord} para cerrar)`;
+        subject =
           daysRemaining === 1
-            ? 'Te queda <strong>1 día</strong> antes de que venza tu período de gracia'
-            : `Faltan <strong>${daysRemaining} días</strong> para el vencimiento del período de gracia`
-        }${dueDateLabel ? ` (fecha límite: <strong>${this.escapeHtml(dueDateLabel)}</strong>)` : ''}.`;
+            ? `Mañana miércoles cierra tu período de pago (${amountDual.combined}) - ${storeName}`
+            : `Período de pago Lun–Mié activo (${amountDual.combined}) - ${storeName}`;
+        leadText = `Tienes un saldo de comisiones por <strong>${amountDual.combined}</strong> dentro de la ventana semanal de pago de lunes a miércoles. ${
+          daysRemaining === 1
+            ? 'El plazo cierra <strong>mañana miércoles a las 11:59 PM VET</strong>'
+            : `Tienes <strong>${daysRemaining + 1} días</strong> para pagar con calma hasta el miércoles`
+        }${dueDateLabel ? ` (cierre: <strong>${this.escapeHtml(dueDateLabel)} a las 11:59 PM VET</strong>)` : ''}.`;
       }
 
+      const bufferNote =
+        bufferHours > 0
+          ? ` (margen mínimo de confirmación previa al cierre: ${bufferHours} h)`
+          : '';
       const slaWarningText = showVerificationSlaWarning
-        ? '\nIMPORTANTE: Evita pagar a última hora y realiza tu pago con anticipación para evitar multas o suspensión. Las comprobaciones de pago pueden tardar hasta 2 horas.'
-        : '';
+        ? `\nIMPORTANTE: Intenta pagar al menos ${recommendedAdvanceHours} horas antes del cierre, ya que cada pago debe confirmarse manualmente antes de las 11:59 PM VET${bufferNote}. Si no se logra confirmar a tiempo, se aplicará un recargo por mora y tu tienda entrará en pausa temporal.`
+        : `\nTIP: Recuerda reportar tu pago al menos ${recommendedAdvanceHours} horas antes del cierre del miércoles para garantizar su confirmación a tiempo.`;
       const slaWarningHtml = showVerificationSlaWarning
-        ? `<div style="margin: 16px 0; padding: 12px 14px; border-radius: 8px; background-color: #fef2f2; border: 1px solid #fecaca;">
-              <p style="margin: 0 0 4px 0; color: #991b1b; font-size: 13px; font-weight: 700;">Evita pagar a última hora</p>
-              <p style="margin: 0; color: #7f1d1d; font-size: 13px; line-height: 1.5;">Realiza y reporta tu pago con anticipación: <strong>las comprobaciones de pago pueden tardar hasta 2 horas</strong>. Evita esperar a última hora antes de las 11:59 PM para prevenir multas y la suspensión automática de tu tienda.</p>
+        ? `<div style="margin: 16px 0; padding: 12px 14px; border-radius: 8px; background-color: #fffbeb; border: 1px solid #fde68a;">
+              <p style="margin: 0 0 4px 0; color: #92400e; font-size: 13px; font-weight: 700;">Paga al menos ${recommendedAdvanceHours} horas antes del cierre</p>
+              <p style="margin: 0; color: #78350f; font-size: 13px; line-height: 1.5;">Todos los pagos requieren <strong>confirmación manual</strong> antes de las 11:59 PM VET${this.escapeHtml(bufferNote)}. Si pagas sobre la hora y no logramos confirmarlo antes del cierre, igualmente se aplicará el recargo por mora y tu tienda quedará en pausa temporal.</p>
             </div>`
         : '';
 
       const text = `Hola, equipo de ${storeName},\n\n${
         typeof daysRemaining === 'number' && daysRemaining > 0
-          ? `Faltan ${daysRemaining} ${daysRemaining === 1 ? 'día' : 'días'} para que venza tu período de gracia de comisiones por ${amountDual.combined}${dueDateLabel ? ` (fecha límite: ${dueDateLabel})` : ''}.`
-          : `Hoy finaliza el período de gracia para liquidar las comisiones pendientes por ${amountDual.combined}.`
+          ? `Tu ventana semanal de pago de comisiones por ${amountDual.combined} está abierta${dueDateLabel ? ` (cierra el ${dueDateLabel} a las 11:59 PM VET)` : ''}.`
+          : `Hoy miércoles a las 11:59 PM VET cierra tu ventana de pago semanal por ${amountDual.combined}.`
       }${
         fineDual
-          ? `\nSi no reportas tu pago a tiempo se aplicará una multa por mora de ${fineDual.combined} y tu tienda será suspendida.`
+          ? `\nSi al cierre no se logra confirmar tu pago a tiempo, se aplicará un recargo de ${fineDual.combined} y tu tienda entrará en pausa temporal hasta regularizar el saldo.`
           : ''
-      }${slaWarningText}\nReporta tu pago a tiempo desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
+      }${slaWarningText}\nReporta tu comprobante desde Tu Lojita Empresa -> Deudas con la Plataforma.\n\nTu Lojita © 2026`;
       await this.mailerService.sendMail({
         to: email,
         subject,
@@ -845,7 +862,7 @@ export class MailService {
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #fed7aa; border-radius: 12px; background-color: #fffbeb;">
             ${issuanceNoticeHtml}
-            <h2 style="color: #c2410c; margin-bottom: 8px;">${this.escapeHtml(headline)}</h2>
+            <h2 style="color: #b45309; margin-bottom: 8px;">${this.escapeHtml(headline)}</h2>
             <p style="color: #78350f; font-size: 15px;">Hola, equipo de <strong>${safeStoreName}</strong>,</p>
             <p style="color: #92400e; font-size: 15px; line-height: 1.5;">${leadText}</p>
             <div style="margin: 18px 0; text-align: center;">
@@ -856,10 +873,10 @@ export class MailService {
             ${slaWarningHtml}
             ${
               fineDual
-                ? `<p style="color: #9a3412; font-size: 13px; line-height: 1.5;">Recargo automático por mora al vencer el plazo: <strong>${fineDual.combined}</strong> (además de suspensión temporal del catálogo).</p>`
+                ? `<p style="color: #9a3412; font-size: 13px; line-height: 1.5;">Recargo automático si vence sin pago confirmado: <strong>${fineDual.combined}</strong> (con pausa temporal del catálogo hasta completar el pago).</p>`
                 : ''
             }
-            <p style="color: #92400e; font-size: 14px; line-height: 1.5;">Evita la suspensión automática de tu tienda reportando tu comprobante desde <strong>Tu Lojita Empresa</strong>.</p>
+            <p style="color: #92400e; font-size: 14px; line-height: 1.5;">Reporta tu comprobante con calma desde <strong>Tu Lojita Empresa → Deudas con la Plataforma</strong>.</p>
             ${this.renderCommissionPaymentStepsHtml(options?.paymentMethodsSummary)}
             <hr style="border: none; border-top: 1px solid #fed7aa; margin: 24px 0;" />
             <p style="color: #b45309; font-size: 12px; text-align: center;">Tu Lojita © 2026 - Cobranzas</p>

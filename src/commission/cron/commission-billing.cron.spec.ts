@@ -11,7 +11,7 @@ jest.mock('@nestjs/schedule', () => ({
 }));
 
 import { CommissionBillingCron } from './commission-billing.cron';
-import { BillingStatus, FineType } from '../types';
+import { BillingStatus, FineType, PaymentReportStatus } from '../types';
 import { StoreStatus } from 'src/store/types/status.enum';
 import { NotificationType } from 'src/notification/entities/notification.entity';
 
@@ -52,6 +52,7 @@ describe('CommissionBillingCron', () => {
     };
     mockReportRepo = {
       count: jest.fn().mockResolvedValue(0),
+      find: jest.fn().mockResolvedValue([]),
     };
     mockPaymentMethodRepo = {
       find: jest.fn().mockResolvedValue([
@@ -193,12 +194,12 @@ describe('CommissionBillingCron', () => {
         targetId: 'bill-active',
         storeId: 'store-a',
         type: NotificationType.COMMISSION_DEBT_REMINDER,
-        body: expect.stringMatching(/hasta 2 horas.*última hora|última hora.*hasta 2 horas/i),
+        body: expect.stringMatching(/al menos 6 horas antes.*confirman manualmente/i),
       }),
     );
   });
 
-  it('sends Wednesday 18:00 VET final pre-cutoff warning with 2-hour verification SLA and advance-payment alert', async () => {
+  it('sends Wednesday 18:00 VET friendly pre-cutoff notice advising manual confirmation margin and advance payment', async () => {
     // Wednesday 2026-11-11 18:00 VET (22:00 UTC)
     jest.setSystemTime(new Date('2026-11-11T22:00:00.000Z'));
 
@@ -231,6 +232,7 @@ describe('CommissionBillingCron', () => {
         daysRemaining: 0,
         finePreviewAmount: 5,
         isFinalCutoffNotice: true,
+        bufferHours: 5,
       }),
     );
     expect(mockNotificationService.create).toHaveBeenCalledWith(
@@ -239,7 +241,7 @@ describe('CommissionBillingCron', () => {
         storeId: 'store-wed',
         targetId: 'bill-wed',
         type: NotificationType.COMMISSION_DEBT_REMINDER,
-        body: expect.stringMatching(/con anticipación.*última hora.*hasta 2 horas/i),
+        body: expect.stringMatching(/confirmación manual.*al menos 6 horas/i),
       }),
     );
   });
@@ -351,8 +353,149 @@ describe('CommissionBillingCron', () => {
         userId: 'owner-mon',
         storeId: 'store-mon',
         targetId: 'bill-existing',
-        title: expect.stringContaining('Gracia hasta el miércoles'),
+        title: expect.stringContaining('Ventana de pago abierta (Lun–Mié)'),
       }),
     );
+  });
+
+  it('sends subtle friendly Sunday pre-notice explaining Monday opens Mon–Wed payment window and advising 6h advance payment', async () => {
+    // Sunday 2026-11-15 09:00 VET (13:00 UTC)
+    jest.setSystemTime(new Date('2026-11-15T13:00:00.000Z'));
+    mockBillingRepo.find.mockResolvedValue([]);
+    mockStoreRepo.find.mockResolvedValue([
+      {
+        id: 'store-sun',
+        name: 'Café Sol',
+        status: StoreStatus.ACTIVE,
+        isCommissionExempt: false,
+        accumulatedCommissionDebt: 18,
+        owner: { id: 'user-sun', email: 'sol@example.com' },
+      },
+    ]);
+
+    await cron.handleDailyCommissionReminders();
+
+    expect(mockMailService.sendCommissionPreCutReminder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: 'sol@example.com',
+        storeName: 'Café Sol',
+        accumulatedAmount: 18,
+        cutDateLabel: 'mañana lunes',
+        bufferHours: 5,
+      }),
+    );
+    expect(mockNotificationService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 'store-sun',
+        title: expect.stringContaining('Período de pago abre mañana lunes'),
+        body: expect.stringMatching(
+          /inicia tu período amigable de pago de lunes a miércoles.*al menos 6 horas antes/i,
+        ),
+      }),
+    );
+    const createdNotif = mockNotificationService.create.mock.calls[0][0];
+    expect(createdNotif.body.toLowerCase()).not.toContain('se vence');
+    expect(createdNotif.body.toLowerCase()).not.toContain('corte semanal se generará');
+  });
+
+  it('protects PENDING_REVIEW reports created >= bufferHours before cutoff from automatic suspension and fines', async () => {
+    // Wednesday cutoff: 2026-11-12T03:59:59.999Z (23:59:59 VET)
+    // With 5h buffer, deadline is 2026-11-11T22:59:59.999Z (18:59:59 VET)
+    const cutoffDate = new Date('2026-11-12T03:59:59.999Z');
+    jest.setSystemTime(new Date('2026-11-12T04:00:00.000Z'));
+
+    const store: any = {
+      id: 'store-early',
+      name: 'Tienda Cumplida',
+      status: StoreStatus.ACTIVE,
+      isCommissionExempt: false,
+      accumulatedCommissionDebt: 40,
+      owner: { id: 'user-early', email: 'early@example.com' },
+    };
+    const billing: any = {
+      id: 'bill-early',
+      commissionAmount: 40,
+      fineAmount: 0,
+      totalDue: 40,
+      paidAmount: 0,
+      gracePeriodEndDate: cutoffDate,
+      dueDate: cutoffDate,
+      status: BillingStatus.PENDING,
+      store,
+    };
+
+    mockSettingsRepo.findOne.mockResolvedValue({
+      isEnabled: true,
+      gracePeriodDays: 3,
+      fineType: FineType.PERCENTAGE,
+      fineValue: 10,
+      paymentConfirmationBufferHours: 5,
+    });
+    mockBillingRepo.find.mockResolvedValueOnce([billing]);
+    mockReportRepo.find.mockResolvedValueOnce([
+      {
+        id: 'rep-early',
+        status: PaymentReportStatus.PENDING_REVIEW,
+        createdAt: new Date('2026-11-11T22:00:00.000Z'), // 6h before cutoff
+      },
+    ]);
+
+    const res = await cron.handleCommissionSuspensionAndFines();
+
+    expect(res).toEqual({ suspendedStoresCount: 0, totalFinesApplied: 0 });
+    expect(store.status).toBe(StoreStatus.ACTIVE);
+    expect(billing.fineAmount).toBe(0);
+    expect(mockStoreRepo.save).not.toHaveBeenCalled();
+  });
+
+  it('fines and suspends stores whose PENDING_REVIEW report was submitted inside the final confirmation buffer window', async () => {
+    // Wednesday cutoff: 2026-11-12T03:59:59.999Z (23:59:59 VET)
+    // Report uploaded only 2 hours before cutoff (< 5h buffer)
+    const cutoffDate = new Date('2026-11-12T03:59:59.999Z');
+    jest.setSystemTime(new Date('2026-11-12T04:00:00.000Z'));
+
+    const store: any = {
+      id: 'store-late',
+      name: 'Tienda Última Hora',
+      status: StoreStatus.ACTIVE,
+      isCommissionExempt: false,
+      accumulatedCommissionDebt: 50,
+      owner: { id: 'user-late', email: 'late@example.com' },
+    };
+    const billing: any = {
+      id: 'bill-late',
+      commissionAmount: 50,
+      fineAmount: 0,
+      totalDue: 50,
+      paidAmount: 0,
+      gracePeriodEndDate: cutoffDate,
+      dueDate: cutoffDate,
+      status: BillingStatus.PENDING,
+      store,
+    };
+
+    mockSettingsRepo.findOne.mockResolvedValue({
+      isEnabled: true,
+      gracePeriodDays: 3,
+      fineType: FineType.PERCENTAGE,
+      fineValue: 10,
+      paymentConfirmationBufferHours: 5,
+    });
+    mockBillingRepo.find.mockResolvedValueOnce([billing]);
+    mockReportRepo.find.mockResolvedValueOnce([
+      {
+        id: 'rep-late',
+        status: PaymentReportStatus.PENDING_REVIEW,
+        createdAt: new Date('2026-11-12T02:00:00.000Z'), // ~2h before cutoff
+      },
+    ]);
+
+    const res = await cron.handleCommissionSuspensionAndFines();
+
+    expect(res).toEqual({ suspendedStoresCount: 1, totalFinesApplied: 5 });
+    expect(store.status).toBe(StoreStatus.SUSPENDED);
+    expect(billing.fineAmount).toBe(5);
+    expect(billing.totalDue).toBe(55);
+    expect(billing.status).toBe(BillingStatus.SUSPENDED);
   });
 });

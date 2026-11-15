@@ -44,14 +44,19 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
       find: jest.fn().mockResolvedValue([]),
       save: jest.fn().mockImplementation((e) => Promise.resolve(e)),
     };
-    mockRangeRepo = {};
+    mockRangeRepo = {
+      find: jest.fn().mockResolvedValue([]),
+    };
     mockSettingsRepo = {
       findOne: jest.fn().mockResolvedValue({
         isEnabled: true,
         gracePeriodDays: 4,
         fineType: FineType.FIXED_USD,
         fineValue: 8,
+        paymentConfirmationBufferHours: 5,
       }),
+      create: jest.fn().mockImplementation((e) => e),
+      save: jest.fn().mockImplementation((e) => Promise.resolve(e)),
     };
     mockPaymentMethodRepo = {
       find: jest.fn().mockResolvedValue([
@@ -148,6 +153,7 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
       gracePeriodDays: 4,
       fineType: FineType.FIXED_USD,
       fineValue: 8,
+      paymentConfirmationBufferHours: 5,
     });
     expect(hub.platformPaymentMethods).toHaveLength(1);
     expect(hub.suspensionInfo).toMatchObject({
@@ -627,5 +633,33 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
         isSuspended: true,
       }),
     );
+  });
+
+  it('updateSettings clamps paymentConfirmationBufferHours within 0..24 and persists valid values', async () => {
+    const existingSettings: any = {
+      id: 'settings-1',
+      isEnabled: true,
+      gracePeriodDays: 4,
+      fineType: FineType.FIXED_USD,
+      fineValue: 8,
+      billingDayOfWeek: 1,
+      paymentConfirmationBufferHours: 5,
+    };
+    mockSettingsRepo.findOne.mockResolvedValue(existingSettings);
+
+    await service.updateSettings({ paymentConfirmationBufferHours: 30 });
+    expect(existingSettings.paymentConfirmationBufferHours).toBe(24);
+    expect(mockSettingsRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ paymentConfirmationBufferHours: 24 }),
+    );
+
+    await service.updateSettings({ paymentConfirmationBufferHours: -4 });
+    expect(existingSettings.paymentConfirmationBufferHours).toBe(0);
+
+    await service.updateSettings({ paymentConfirmationBufferHours: 6 });
+    expect(existingSettings.paymentConfirmationBufferHours).toBe(6);
+
+    const { settings } = await service.getSettingsAndRanges();
+    expect(settings.paymentConfirmationBufferHours).toBe(6);
   });
 });

@@ -25,4 +25,7 @@ export class CommissionSettings extends TimestampEntity {
 
   @Column('int', { default: 1 }) // 1 = Lunes
   billingDayOfWeek: number;
+
+  @Column('int', { default: 5 })
+  paymentConfirmationBufferHours: number;
 }
