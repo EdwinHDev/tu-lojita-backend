@@ -662,4 +662,114 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
     const { settings } = await service.getSettingsAndRanges();
     expect(settings.paymentConfirmationBufferHours).toBe(6);
   });
+
+  it('locks report, billing, and store without combining pessimistic_write with relations inside transaction', async () => {
+    const {
+      CommissionPaymentReport,
+    } = require('./entities/commission-payment-report.entity');
+    const {
+      StoreCommissionBilling,
+    } = require('./entities/store-commission-billing.entity');
+    const { Store } = require('src/store/entities/store.entity');
+
+    const rootReport: any = {
+      id: 'rep-tx-1',
+      amount: 20,
+      status: PaymentReportStatus.PENDING_REVIEW,
+    };
+    const rootBilling: any = {
+      id: 'bill-tx-1',
+      status: BillingStatus.PAYMENT_REPORTED,
+      totalDue: 20,
+      paidAmount: 0,
+    };
+    const rootStore: any = {
+      id: 'store-tx-1',
+      name: 'Tienda Transaccional',
+      status: StoreStatus.SUSPENDED,
+      accumulatedCommissionDebt: 20,
+    };
+    const hydratedReport: any = {
+      ...rootReport,
+      billing: {
+        ...rootBilling,
+        store: {
+          ...rootStore,
+          owner: null,
+          company: { owner: { id: 'owner-tx-1', email: 'tx@example.com' } },
+        },
+      },
+    };
+
+    const txReportRepo = {
+      findOne: jest.fn().mockImplementation((opts: any) => {
+        if (opts?.lock && opts?.relations) {
+          throw new Error('FOR UPDATE cannot be applied to the nullable side of an outer join');
+        }
+        return Promise.resolve(opts?.relations ? hydratedReport : rootReport);
+      }),
+      save: jest.fn().mockImplementation((e: any) => Promise.resolve(e)),
+    };
+    const txBillingRepo = {
+      findOne: jest.fn().mockImplementation((opts: any) => {
+        if (opts?.lock && opts?.relations) {
+          throw new Error('FOR UPDATE cannot be applied to the nullable side of an outer join');
+        }
+        return Promise.resolve(rootBilling);
+      }),
+      save: jest.fn().mockImplementation((e: any) => Promise.resolve(e)),
+    };
+    const txStoreRepo = {
+      findOne: jest.fn().mockImplementation((opts: any) => {
+        if (opts?.lock && opts?.relations) {
+          throw new Error('FOR UPDATE cannot be applied to the nullable side of an outer join');
+        }
+        return Promise.resolve(rootStore);
+      }),
+      save: jest.fn().mockImplementation((e: any) => Promise.resolve(e)),
+    };
+
+    const txManager = {
+      getRepository: jest.fn((entity: any) => {
+        if (entity === CommissionPaymentReport) return txReportRepo;
+        if (entity === StoreCommissionBilling) return txBillingRepo;
+        if (entity === Store) return txStoreRepo;
+        throw new Error(`Unexpected entity ${entity?.name}`);
+      }),
+    };
+
+    mockReportRepo.manager = {
+      transaction: jest.fn(async (cb: any) => cb(txManager)),
+    };
+
+    const result = await service.reviewPaymentReport(
+      'rep-tx-1',
+      { status: PaymentReportStatus.APPROVED },
+      { id: 'admin-1' } as any,
+    );
+
+    expect(txReportRepo.findOne).toHaveBeenCalledWith({
+      where: { id: 'rep-tx-1' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    expect(txBillingRepo.findOne).toHaveBeenCalledWith({
+      where: { id: 'bill-tx-1' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    expect(txStoreRepo.findOne).toHaveBeenCalledWith({
+      where: { id: 'store-tx-1' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    expect(rootBilling.status).toBe(BillingStatus.PAID);
+    expect(rootStore.accumulatedCommissionDebt).toBe(0);
+    expect(rootStore.status).toBe(StoreStatus.ACTIVE);
+    expect(result?.billing).toBe(rootBilling);
+    expect(mockMailService.sendCommissionPaymentApprovedNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: 'tx@example.com',
+        storeName: 'Tienda Transaccional',
+        reactivated: true,
+      }),
+    );
+  });
 });

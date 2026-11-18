@@ -986,26 +986,77 @@ export class StoreCommissionBillingService {
         ? manager.getRepository(Store)
         : this.storeRepository;
 
-      const findOpts: any = {
-        where: { id: reportId },
-        relations: [
-          'billing',
-          'billing.store',
-          'billing.store.owner',
-          'billing.store.company',
-          'billing.store.company.owner',
-        ],
-      };
-      if (manager) {
-        findOpts.lock = { mode: 'pessimistic_write' };
-      }
+      const hydratedRelations = [
+        'billing',
+        'billing.store',
+        'billing.store.owner',
+        'billing.store.company',
+        'billing.store.company.owner',
+      ];
+      let report: CommissionPaymentReport;
+      let billing: StoreCommissionBilling;
+      let store: Store;
+      let ownerStore: Store;
 
-      const report = await reportRepo.findOne(findOpts);
-      if (!report) throw new NotFoundException('Reporte de pago no encontrado');
-      if (report.status !== PaymentReportStatus.PENDING_REVIEW) {
-        throw new BadRequestException(
-          'El reporte ya ha sido auditado previamente',
-        );
+      if (manager) {
+        // Lock root row alone first — PostgreSQL forbids FOR UPDATE on nullable LEFT JOINs
+        const lockedReport = await reportRepo.findOne({
+          where: { id: reportId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedReport) {
+          throw new NotFoundException('Reporte de pago no encontrado');
+        }
+        if (lockedReport.status !== PaymentReportStatus.PENDING_REVIEW) {
+          throw new BadRequestException(
+            'El reporte ya ha sido auditado previamente',
+          );
+        }
+
+        const hydratedReport = await reportRepo.findOne({
+          where: { id: reportId },
+          relations: hydratedRelations,
+        });
+        if (!hydratedReport?.billing?.store) {
+          throw new NotFoundException('Reporte de pago no encontrado');
+        }
+
+        const lockedBilling = await billingRepo.findOne({
+          where: { id: hydratedReport.billing.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const lockedStore = await storeRepo.findOne({
+          where: { id: hydratedReport.billing.store.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!lockedBilling || !lockedStore) {
+          throw new NotFoundException(
+            'Registro de facturación o tienda no encontrado',
+          );
+        }
+
+        report = lockedReport;
+        billing = lockedBilling;
+        store = lockedStore;
+        ownerStore = hydratedReport.billing.store;
+      } else {
+        const loadedReport = await reportRepo.findOne({
+          where: { id: reportId },
+          relations: hydratedRelations,
+        });
+        if (!loadedReport) {
+          throw new NotFoundException('Reporte de pago no encontrado');
+        }
+        if (loadedReport.status !== PaymentReportStatus.PENDING_REVIEW) {
+          throw new BadRequestException(
+            'El reporte ya ha sido auditado previamente',
+          );
+        }
+
+        report = loadedReport;
+        billing = loadedReport.billing;
+        store = loadedReport.billing.store;
+        ownerStore = store;
       }
 
       report.status = action.status;
@@ -1014,8 +1065,6 @@ export class StoreCommissionBillingService {
       report.reviewedAt = new Date();
       await reportRepo.save(report);
 
-      const billing = report.billing;
-      const store = billing.store;
       const reportAmountUsd = parseFloat(report.amount.toString());
       let reactivated = false;
       let enforcedPostCutoffSuspension = false;
@@ -1111,10 +1160,13 @@ export class StoreCommissionBillingService {
         await billingRepo.save(billing);
       }
 
+      report.billing = billing;
+
       return {
         report,
         billing,
         store,
+        ownerStore,
         reportAmountUsd,
         reactivated,
         enforcedPostCutoffSuspension,
@@ -1132,12 +1184,13 @@ export class StoreCommissionBillingService {
     const {
       report,
       store,
+      ownerStore,
       reportAmountUsd,
       reactivated,
       enforcedPostCutoffSuspension,
       appliedFineOnRejection,
     } = txResult;
-    const owner = this.resolveStoreOwner(store);
+    const owner = this.resolveStoreOwner(ownerStore);
     const rateContext = await this.getRateContext();
 
     if (action.status === PaymentReportStatus.APPROVED) {
