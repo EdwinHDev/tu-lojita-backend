@@ -46,7 +46,7 @@ import { StoreAiModule } from './store-ai/store-ai.module';
       },
       defaults: {
         from: envs.emailFrom,
-        replyTo: 'no-reply@tulojita.com',
+        replyTo: 'no-reply@tulojita.app',
       },
     }),
     TypeOrmModule.forRoot({

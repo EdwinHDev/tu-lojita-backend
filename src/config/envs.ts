@@ -64,7 +64,7 @@ const envsSchema = joi
     EMAIL_SECURE: joi.boolean().required(),
     EMAIL_USER: joi.string().required(),
     EMAIL_PASS: joi.string().required(),
-    EMAIL_FROM: joi.string().default('"Tu Lojita" <no-reply@tulojita.com>'),
+    EMAIL_FROM: joi.string().default('"Tu Lojita" <no-reply@tulojita.app>'),
     GOOGLE_CLIENT_ID: joi.string().required(),
     JWT_REFRESH_SECRET: joi.string().required(),
 
@@ -118,7 +118,7 @@ export const envs = {
   emailSecure: envVars.EMAIL_SECURE,
   emailUser: envVars.EMAIL_USER,
   emailPass: envVars.EMAIL_PASS,
-  emailFrom: envVars.EMAIL_FROM || '"Tu Lojita" <no-reply@tulojita.com>',
+  emailFrom: envVars.EMAIL_FROM || '"Tu Lojita" <no-reply@tulojita.app>',
   googleClientId: envVars.GOOGLE_CLIENT_ID,
   jwtRefreshSecret: envVars.JWT_REFRESH_SECRET,
 

@@ -37,7 +37,7 @@ async function bootstrap() {
       envs.frontendVendorUrlProd,
       envs.frontendAdminUrlProd,
       envs.frontendCustomerUrlProd,
-      'https://www.tulojita.com', // Alias adicional
+      'https://www.tulojita.app', // Alias adicional
       envs.hostOrigin, // Configuración adicional desde env
     ],
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',

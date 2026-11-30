@@ -838,7 +838,7 @@ export function getStoreSuspensionTemplate(
         <p style="color: #64748B; font-size: 13px; margin-bottom: 12px;">
           Si deseas apelar esta sanción o solicitar una revisión de tu cuenta, comunícate con nuestro canal oficial de soporte.
         </p>
-        <a href="mailto:soporte@tulojita.com" style="display: inline-block; background-color: #0F172A; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none; padding: 12px 24px; border-radius: 8px;">
+        <a href="mailto:soporte@tulojita.app" style="display: inline-block; background-color: #0F172A; color: #FFFFFF; font-size: 14px; font-weight: 600; text-decoration: none; padding: 12px 24px; border-radius: 8px;">
           Contactar a Soporte y Mediación
         </a>
       </div>

@@ -22,13 +22,13 @@ describe('ChatMessage Entity', () => {
     const buyerSupportMsg = new ChatMessage();
     buyerSupportMsg.content = 'Adjunto comprobante bancario para soporte';
     buyerSupportMsg.channelType = ChatChannelType.DISPUTE_BUYER_SUPPORT;
-    buyerSupportMsg.imageUrl = 'https://tulojita.com/comprobante-1.jpg';
+    buyerSupportMsg.imageUrl = 'https://tulojita.app/comprobante-1.jpg';
 
     expect(buyerSupportMsg.channelType).toBe(
       ChatChannelType.DISPUTE_BUYER_SUPPORT,
     );
     expect(buyerSupportMsg.imageUrl).toBe(
-      'https://tulojita.com/comprobante-1.jpg',
+      'https://tulojita.app/comprobante-1.jpg',
     );
 
     const merchantSupportMsg = new ChatMessage();

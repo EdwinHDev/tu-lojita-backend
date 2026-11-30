@@ -302,7 +302,7 @@ export class CompanyService {
       try {
         const imageId = logoUrl.split('/').pop();
         const imagesUrl =
-          process.env.API_BASE_URL_IMAGES || 'https://images.tulojita.com';
+          process.env.API_BASE_URL_IMAGES || 'https://images.tulojita.app';
         const apiKey = process.env.API_KEY_IMAGES;
         await fetch(`${imagesUrl}/img/${imageId}`, {
           method: 'DELETE',

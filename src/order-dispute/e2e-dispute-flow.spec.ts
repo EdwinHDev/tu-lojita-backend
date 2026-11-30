@@ -180,7 +180,7 @@ describe('End-to-End Local Verification: Payment Rejection -> Dispute Escalation
         orderId: mockOrder.id,
         type: DisputeType.REFUND_REQUEST,
         reason: 'El dinero fue debitado de mi cuenta según comprobante anexo.',
-        evidenceUrls: ['https://storage.tulojita.com/evidence-receipt.jpg'],
+        evidenceUrls: ['https://storage.tulojita.app/evidence-receipt.jpg'],
       },
       buyerUser as any,
     );
@@ -188,7 +188,7 @@ describe('End-to-End Local Verification: Payment Rejection -> Dispute Escalation
     // 2.1 State MUST transition directly to ADMIN_REVIEW (skipping OPEN / merchant response wait)
     expect(createdDispute.status).toBe(DisputeStatus.ADMIN_REVIEW);
     expect(createdDispute.evidenceUrls).toContain(
-      'https://storage.tulojita.com/evidence-receipt.jpg',
+      'https://storage.tulojita.app/evidence-receipt.jpg',
     );
 
     // 2.2 Store MUST receive DISPUTE_ESCALATED notification informing them of admin mediation

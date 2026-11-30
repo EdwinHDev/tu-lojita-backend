@@ -1415,7 +1415,7 @@ export class MailService {
   ): Promise<{ success: boolean; message: string; response?: any }> {
     try {
       const subject = 'Correo de Prueba - Tu Lojita';
-      const text = `Este es un correo de prueba enviado desde no-reply@tulojita.com a través de Resend SMTP.\nEstado: Verificado y Activo\nFecha/Hora: ${new Date().toISOString()}\n\nTu Lojita © 2026`;
+      const text = `Este es un correo de prueba enviado desde no-reply@tulojita.app a través de Resend SMTP.\nEstado: Verificado y Activo\nFecha/Hora: ${new Date().toISOString()}\n\nTu Lojita © 2026`;
       const response = await this.mailerService.sendMail({
         to: toEmail,
         subject,
@@ -1424,12 +1424,12 @@ export class MailService {
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
             <h2 style="color: #4f46e5; margin-bottom: 8px;">¡Conexión Exitosa con Resend!</h2>
             <p style="color: #334155; font-size: 15px; line-height: 1.5;">
-              Este es un correo de prueba enviado desde <strong>no-reply@tulojita.com</strong> a través de <strong>Resend SMTP</strong>.
+              Este es un correo de prueba enviado desde <strong>no-reply@tulojita.app</strong> a través de <strong>Resend SMTP</strong>.
             </p>
             <div style="background-color: #f8fafc; border-left: 4px solid #4f46e5; padding: 12px 16px; margin: 20px 0; border-radius: 4px;">
               <p style="margin: 0; font-size: 14px; color: #475569;">
                 <strong>Estado:</strong> Verificado y Activo<br>
-                <strong>Remitente:</strong> no-reply@tulojita.com<br>
+                <strong>Remitente:</strong> no-reply@tulojita.app<br>
                 <strong>Fecha/Hora:</strong> ${new Date().toISOString()}
               </p>
             </div>

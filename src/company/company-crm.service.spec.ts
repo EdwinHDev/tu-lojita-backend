@@ -378,36 +378,42 @@ describe('CompanyCrmService', () => {
     });
 
     it('creates targeted offer and dispatches CRM_OFFER push notification when valid', async () => {
-      favoriteRepo.findOne.mockResolvedValue({ id: 'fav-1' });
+      const prevHostApi = process.env.HOST_API;
+      process.env.HOST_API = 'https://api.tulojita.app/api/v1';
+      try {
+        favoriteRepo.findOne.mockResolvedValue({ id: 'fav-1' });
 
-      const result = await service.createTargetedOffer(
-        'comp-1',
-        'cust-1',
-        {
-          itemId: 'item-1',
-          offerPrice: 75,
-          durationHours: 24,
-          paymentMethod: 'Pago Móvil',
-          paymentReference: '123456',
-          messageToCustomer: 'Solo hoy para ti',
-        },
-        ownerActor,
-      );
+        const result = await service.createTargetedOffer(
+          'comp-1',
+          'cust-1',
+          {
+            itemId: 'item-1',
+            offerPrice: 75,
+            durationHours: 24,
+            paymentMethod: 'Pago Móvil',
+            paymentReference: '123456',
+            messageToCustomer: 'Solo hoy para ti',
+          },
+          ownerActor,
+        );
 
-      expect(result.offerCode).toMatch(/^OFR-[A-F0-9]{8}$/);
-      expect(result.discountPercent).toBe(25);
-      expect(result.serviceFeeUsd).toBe(1);
-      expect(result.whatsappShareText).toContain('https://api.tulojita.com/api/v1/crm-offers/redirect/');
-      expect(notificationService.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userId: 'cust-1',
-          type: NotificationType.CRM_OFFER,
-          channelType: 'CRM_OFFER',
-          itemId: 'item-1',
-          offerCode: result.offerCode,
-          body: expect.stringContaining(result.offerCode),
-        }),
-      );
+        expect(result.offerCode).toMatch(/^OFR-[A-F0-9]{8}$/);
+        expect(result.discountPercent).toBe(25);
+        expect(result.serviceFeeUsd).toBe(1);
+        expect(result.whatsappShareText).toContain('https://api.tulojita.app/api/v1/crm-offers/redirect/');
+        expect(notificationService.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: 'cust-1',
+            type: NotificationType.CRM_OFFER,
+            channelType: 'CRM_OFFER',
+            itemId: 'item-1',
+            offerCode: result.offerCode,
+            body: expect.stringContaining(result.offerCode),
+          }),
+        );
+      } finally {
+        process.env.HOST_API = prevHostApi;
+      }
     });
   });
 
@@ -424,7 +430,7 @@ describe('CompanyCrmService', () => {
         durationHours: 24,
         expiresAt: pastDate,
         status: CrmOfferStatus.ACTIVE,
-        deepLinkUrl: 'https://api.tulojita.com/api/v1/crm-offers/redirect/OFR-ABCD1234',
+        deepLinkUrl: 'https://api.tulojita.app/api/v1/crm-offers/redirect/OFR-ABCD1234',
         item: {
           id: 'item-1',
           title: 'Producto Demo',

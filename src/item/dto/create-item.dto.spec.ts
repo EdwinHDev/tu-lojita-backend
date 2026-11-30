@@ -9,8 +9,8 @@ describe('CreateItemDto Validation', () => {
     title: 'Hamburguesa Especial de la Casa',
     storeId: 'a3bb189e-8bf9-3888-9912-ace4e6543002',
     description: 'Deliciosa hamburguesa artesanal con queso cheddar fundido y tocineta ahumada.',
-    mainImage: 'https://images.tulojita.com/sample.webp',
-    images: ['https://images.tulojita.com/sample.webp'],
+    mainImage: 'https://images.tulojita.app/sample.webp',
+    images: ['https://images.tulojita.app/sample.webp'],
     itemType: ItemType.PRODUCT,
     price: 9.5,
   });

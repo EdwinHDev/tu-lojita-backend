@@ -29,7 +29,7 @@ export class PlatformAccessGuard implements CanActivate {
     [envs.frontendVendorUrlProd]: Platform.WEB_VENDOR,
     [envs.frontendAdminUrlProd]: Platform.WEB_ADMIN,
     [envs.frontendCustomerUrlProd]: Platform.WEB_CUSTOMER,
-    'https://www.tulojita.com': Platform.WEB_CUSTOMER, // Alias adicional
+    'https://www.tulojita.app': Platform.WEB_CUSTOMER, // Alias adicional
   };
 
   canActivate(context: ExecutionContext): boolean {

@@ -15,7 +15,7 @@ describe('OrderDisputeService - forwardEvidence', () => {
   const adminUser: User = {
     id: 'admin-uuid',
     role: UserRole.ADMIN,
-    email: 'admin@tulojita.com',
+    email: 'admin@tulojita.app',
   } as any;
 
   const mockDispute = {
@@ -65,14 +65,14 @@ describe('OrderDisputeService - forwardEvidence', () => {
     mockNotificationService.getChatMessageById.mockResolvedValue({
       id: 'msg-buyer-1',
       order: { id: 'order-1' },
-      imageUrl: 'https://images.tulojita.com/evidence/buyer-proof.jpg',
+      imageUrl: 'https://images.tulojita.app/evidence/buyer-proof.jpg',
       channelType: ChatChannelType.DISPUTE_BUYER_SUPPORT,
     });
     mockNotificationService.saveMessage.mockResolvedValue({
       id: 'msg-forwarded-1',
       content:
         '📷 [EVIDENCIA TRASLADADA]: Evidencia aportada por el cliente comprador y admitida por el equipo de Soporte para revisión.',
-      imageUrl: 'https://images.tulojita.com/evidence/buyer-proof.jpg',
+      imageUrl: 'https://images.tulojita.app/evidence/buyer-proof.jpg',
       channelType: ChatChannelType.DISPUTE_MERCHANT_SUPPORT,
     });
 
@@ -91,7 +91,7 @@ describe('OrderDisputeService - forwardEvidence', () => {
       'order-1',
       'admin-uuid',
       expect.stringContaining('el cliente comprador'),
-      'https://images.tulojita.com/evidence/buyer-proof.jpg',
+      'https://images.tulojita.app/evidence/buyer-proof.jpg',
       ChatChannelType.DISPUTE_MERCHANT_SUPPORT,
     );
   });
@@ -101,14 +101,14 @@ describe('OrderDisputeService - forwardEvidence', () => {
     mockNotificationService.getChatMessageById.mockResolvedValue({
       id: 'msg-merchant-1',
       order: { id: 'order-1' },
-      imageUrl: 'https://images.tulojita.com/evidence/merchant-proof.jpg',
+      imageUrl: 'https://images.tulojita.app/evidence/merchant-proof.jpg',
       channelType: ChatChannelType.DISPUTE_MERCHANT_SUPPORT,
     });
     mockNotificationService.saveMessage.mockResolvedValue({
       id: 'msg-forwarded-2',
       content:
         '📷 [EVIDENCIA TRASLADADA]: Evidencia aportada por el comercio vendedor y admitida por el equipo de Soporte para revisión.',
-      imageUrl: 'https://images.tulojita.com/evidence/merchant-proof.jpg',
+      imageUrl: 'https://images.tulojita.app/evidence/merchant-proof.jpg',
       channelType: ChatChannelType.DISPUTE_BUYER_SUPPORT,
     });
 
@@ -127,7 +127,7 @@ describe('OrderDisputeService - forwardEvidence', () => {
       'order-1',
       'admin-uuid',
       expect.stringContaining('el comercio vendedor'),
-      'https://images.tulojita.com/evidence/merchant-proof.jpg',
+      'https://images.tulojita.app/evidence/merchant-proof.jpg',
       ChatChannelType.DISPUTE_BUYER_SUPPORT,
     );
   });
@@ -189,7 +189,7 @@ describe('OrderDisputeService - forwardEvidence', () => {
     mockNotificationService.getChatMessageById.mockResolvedValue({
       id: 'msg-diff-order',
       order: { id: 'other-order-999' },
-      imageUrl: 'https://images.tulojita.com/photo.jpg',
+      imageUrl: 'https://images.tulojita.app/photo.jpg',
       channelType: ChatChannelType.DISPUTE_BUYER_SUPPORT,
     });
 
@@ -210,7 +210,7 @@ describe('OrderDisputeService - forwardEvidence', () => {
     mockNotificationService.getChatMessageById.mockResolvedValue({
       id: 'msg-buyer',
       order: { id: 'order-1' },
-      imageUrl: 'https://images.tulojita.com/photo.jpg',
+      imageUrl: 'https://images.tulojita.app/photo.jpg',
       channelType: ChatChannelType.DISPUTE_BUYER_SUPPORT,
     });
 

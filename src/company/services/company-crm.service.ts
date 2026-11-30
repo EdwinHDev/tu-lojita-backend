@@ -1352,7 +1352,13 @@ export class CompanyCrmService {
     const expiresAt = new Date(
       Date.now() + Number(dto.durationHours) * 3600 * 1000,
     );
-    const deepLinkUrl = `https://api.tulojita.com/api/v1/crm-offers/redirect/${offerCode}`;
+    const rawHostApi = (
+      process.env.HOST_API || 'https://api.tulojita.app/api/v1'
+    ).replace(/\/+$/, '');
+    const apiBaseUrl = rawHostApi.endsWith('/v1')
+      ? rawHostApi
+      : `${rawHostApi}/v1`;
+    const deepLinkUrl = `${apiBaseUrl}/crm-offers/redirect/${offerCode}`;
 
     const storeLabel = item.store.branchName
       ? `${item.store.name} (${item.store.branchName})`

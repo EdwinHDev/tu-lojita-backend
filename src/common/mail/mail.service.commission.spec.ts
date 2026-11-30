@@ -81,7 +81,7 @@ describe('MailService commission & reactivation email templates', () => {
       {
         baseCommission: 25,
         isDailyReminder: true,
-        paymentMethodsSummary: ['Zelle: pagos@tulojita.com'],
+        paymentMethodsSummary: ['Zelle: pagos@tulojita.app'],
       },
     );
 
@@ -90,7 +90,7 @@ describe('MailService commission & reactivation email templates', () => {
     expect(call.html).toContain('$25.00');
     expect(call.html).toContain('$5.00');
     expect(call.html).toContain('$30.00');
-    expect(call.html).toContain('Zelle: pagos@tulojita.com');
+    expect(call.html).toContain('Zelle: pagos@tulojita.app');
     expect(call.html).toContain('en Bolívares según la tasa del día');
     expect(call.text).toContain('en Bolívares según la tasa del día');
     expect(call.html).toContain('reactiva automáticamente');

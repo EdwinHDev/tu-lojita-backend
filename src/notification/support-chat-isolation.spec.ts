@@ -224,7 +224,7 @@ describe('Support Chat Channel Isolation and Security', () => {
         mockOrder.id,
         mockBuyer.id,
         'Envío comprobante bancario para que lo revise el administrador',
-        'https://tulojita.com/comprobante-1.jpg',
+        'https://tulojita.app/comprobante-1.jpg',
         ChatChannelType.DISPUTE_BUYER_SUPPORT,
       );
 
@@ -235,7 +235,7 @@ describe('Support Chat Channel Isolation and Security', () => {
       expect(buyerRoomEvents.length).toBe(1);
       expect(buyerRoomEvents[0].event).toBe('new_support_chat_message');
       expect(buyerRoomEvents[0].data.imageUrl).toBe(
-        'https://tulojita.com/comprobante-1.jpg',
+        'https://tulojita.app/comprobante-1.jpg',
       );
 
       // Merchant room event MUST NOT EXIST
