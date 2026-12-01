@@ -50,6 +50,21 @@ export class CompanySubscription extends TimestampEntity {
   @Column({ type: 'timestamptz', nullable: true })
   nextBillingDate?: Date | null;
 
+  @Column({ type: 'timestamptz', nullable: true })
+  suspendedAt?: Date | null;
+
+  @Column('int', { default: 0 })
+  postSuspensionEmailsSent: number;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  lastPostSuspensionReminderAt?: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  postSuspensionRemindersStoppedAt?: Date | null;
+
+  @Column('varchar', { length: 64, nullable: true })
+  lastPreExpirationReminderKey?: string | null;
+
   @OneToMany(() => SubscriptionPayment, (p) => p.subscription)
   payments: SubscriptionPayment[];
 }

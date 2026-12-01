@@ -1148,11 +1148,30 @@ export class MailService {
     email: string,
     userName: string,
     lateFee: number,
+    details?: {
+      membershipFee?: number;
+      commissionBranches?: Array<{
+        storeName: string;
+        branchName?: string | null;
+        totalDue: number;
+      }>;
+    },
   ) {
     try {
       const rateContext = await this.getExchangeRateContext();
       const dateFormatted = formatDateInTimezone(new Date());
       const lateFeeDual = formatDualPrice(lateFee, rateContext);
+      const baseFee = Number(details?.membershipFee || 0);
+      const membershipTotal = baseFee > 0 ? baseFee + lateFee : 0;
+      const branches = (details?.commissionBranches || []).filter(
+        (b) => Number(b.totalDue) > 0,
+      );
+      const commissionsTotal = branches.reduce(
+        (sum, b) => sum + Number(b.totalDue || 0),
+        0,
+      );
+      const grandTotal = membershipTotal + commissionsTotal;
+
       const issuanceNoticeHtml = renderIssuanceDateNotice(
         dateFormatted,
         rateContext,
@@ -1162,8 +1181,45 @@ export class MailService {
         rateContext,
       );
 
+      const breakdownHtml =
+        baseFee > 0
+          ? `
+            <div style="margin: 16px 0; padding: 14px 16px; background-color: #ffffff; border: 1px solid #fecaca; border-radius: 8px;">
+              <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #7f1d1d;">Resumen para reactivar tu cuenta:</p>
+              <ul style="margin: 0; padding-left: 18px; color: #7f1d1d; font-size: 13px; line-height: 1.6;">
+                <li>Membresía mensual: <strong>${this.escapeHtml(formatDualPrice(baseFee, rateContext).combined)}</strong></li>
+                ${lateFee > 0 ? `<li>Recargo por mora: <strong>${this.escapeHtml(lateFeeDual.combined)}</strong></li>` : ''}
+                ${branches
+                  .map((b) => {
+                    const label = b.branchName
+                      ? `${b.storeName} (${b.branchName})`
+                      : b.storeName;
+                    return `<li>Comisiones pendientes · ${this.escapeHtml(label)}: <strong>${this.escapeHtml(formatDualPrice(b.totalDue, rateContext).combined)}</strong></li>`;
+                  })
+                  .join('')}
+              </ul>
+              <p style="margin: 10px 0 0 0; padding-top: 8px; border-top: 1px solid #fee2e2; font-size: 14px; font-weight: 700; color: #991b1b;">
+                Total sugerido: ${this.escapeHtml(formatDualPrice(grandTotal, rateContext).combined)}
+              </p>
+            </div>
+          `
+          : '';
+
+      const breakdownText =
+        baseFee > 0
+          ? `\nResumen:\n- Membresía: ${formatDualPrice(baseFee, rateContext).combined}` +
+            (lateFee > 0 ? `\n- Recargo por mora: ${lateFeeDual.combined}` : '') +
+            branches
+              .map(
+                (b) =>
+                  `\n- Comisiones (${b.branchName ? `${b.storeName} - ${b.branchName}` : b.storeName}): ${formatDualPrice(b.totalDue, rateContext).combined}`,
+              )
+              .join('') +
+            `\nTotal sugerido: ${formatDualPrice(grandTotal, rateContext).combined}\n`
+          : '';
+
       const subject = `Aviso sobre el estado de tu suscripción - Tu Lojita Empresa`;
-      const text = `Hola ${userName},\n\nEl período de gracia de tu suscripción ha expirado. Tus tiendas han sido suspendidas del catálogo público y se ha aplicado un recargo de mora de ${lateFeeDual.combined}.\nIngresa a Tu Lojita Empresa para regularizar tu pago.\n\nTu Lojita © 2026`;
+      const text = `Hola ${userName},\n\nEl período de gracia de tu suscripción ha expirado. Tus tiendas activas han sido suspendidas del catálogo público y se ha aplicado un recargo de mora de ${lateFeeDual.combined}.${breakdownText}\nIngresa a Tu Lojita Empresa para regularizar tu pago.\n\nTu Lojita © 2026`;
       await this.mailerService.sendMail({
         to: email,
         subject,
@@ -1172,8 +1228,9 @@ export class MailService {
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #fecaca; border-radius: 12px; background-color: #fef2f2;">
             ${issuanceNoticeHtml}
             <h2 style="color: #dc2626; margin-bottom: 8px;">Acceso Suspendido</h2>
-            <p style="color: #991b1b; font-size: 15px;">Hola <strong>${userName}</strong>,</p>
-            <p style="color: #991b1b; font-size: 15px; line-height: 1.5;">El período de gracia de tu suscripción ha expirado. Tus tiendas han sido suspendidas del catálogo público y se ha aplicado un recargo de mora de <strong>${lateFeeDual.combined}</strong>.</p>
+            <p style="color: #991b1b; font-size: 15px;">Hola <strong>${this.escapeHtml(userName)}</strong>,</p>
+            <p style="color: #991b1b; font-size: 15px; line-height: 1.5;">El período de gracia de tu suscripción ha expirado. Tus tiendas activas han sido suspendidas del catálogo público y se ha aplicado un recargo de mora de <strong>${lateFeeDual.combined}</strong>.</p>
+            ${breakdownHtml}
             <p style="color: #991b1b; font-size: 14px;">Ingresa a Tu Lojita Empresa para regularizar tu pago y restablecer tu operación.</p>
             <hr style="border: none; border-top: 1px solid #fecaca; margin: 24px 0;" />
             <p style="color: #b91c1c; font-size: 12px; text-align: center;">Tu Lojita © 2026</p>
@@ -1185,6 +1242,140 @@ export class MailService {
     } catch (error) {
       this.logger.error(
         `Failed to send subscription suspension email to ${email}: ${error.message}`,
+      );
+    }
+  }
+
+  async sendSubscriptionPreExpirationReminder(params: {
+    email: string;
+    userName: string;
+    daysRemaining: number;
+    expirationDate: Date;
+    monthlyFee: number;
+  }) {
+    try {
+      const rateContext = await this.getExchangeRateContext();
+      const dateFormatted = formatDateInTimezone(new Date());
+      const feeDual = formatDualPrice(params.monthlyFee, rateContext);
+      const expLabel = formatDateInTimezone(params.expirationDate);
+      const dayText =
+        params.daysRemaining <= 1
+          ? 'mañana'
+          : `en ${params.daysRemaining} días`;
+
+      const subject = `Tu membresía vence ${dayText} - Tu Lojita Empresa`;
+      const text = `Hola ${params.userName},\n\nTe recordamos que tu membresía mensual de Tu Lojita Empresa vence el ${expLabel} (${dayText}).\nMonto de renovación: ${feeDual.combined}.\nRenueva a tiempo para evitar recargos o interrupciones en tus tiendas.\n\nTu Lojita © 2026`;
+      await this.mailerService.sendMail({
+        to: params.email,
+        subject,
+        text,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e0e7ff; border-radius: 12px; background-color: #ffffff;">
+            ${renderIssuanceDateNotice(dateFormatted, rateContext)}
+            <h2 style="color: #4338ca; margin-bottom: 8px;">Recordatorio de Renovación</h2>
+            <p style="color: #475569; font-size: 15px;">Hola <strong>${this.escapeHtml(params.userName)}</strong>,</p>
+            <p style="color: #334155; font-size: 15px; line-height: 1.5;">Tu membresía mensual de <strong>Tu Lojita Empresa</strong> vence el <strong>${this.escapeHtml(expLabel)}</strong> (${this.escapeHtml(dayText)}).</p>
+            <div style="margin: 16px 0; padding: 14px 16px; background-color: #eef2ff; border-radius: 8px;">
+              <p style="margin: 0; font-size: 14px; color: #312e81;">Monto de renovación: <strong>${this.escapeHtml(feeDual.combined)}</strong></p>
+            </div>
+            <p style="color: #475569; font-size: 14px;">Renueva a tiempo para mantener tus tiendas activas sin recargos.</p>
+            ${renderExchangeRateFooterNote(dateFormatted, rateContext)}
+          </div>
+        `,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to send subscription pre-expiration email to ${params.email}: ${error.message}`,
+      );
+    }
+  }
+
+  async sendSubscriptionPostSuspensionWeeklyReminder(params: {
+    email: string;
+    userName: string;
+    weekNumber: number;
+    maxWeeks: number;
+    membershipFee: number;
+    membershipLateFee: number;
+    commissionBranches: Array<{
+      storeName: string;
+      branchName?: string | null;
+      totalDue: number;
+    }>;
+  }) {
+    try {
+      const rateContext = await this.getExchangeRateContext();
+      const dateFormatted = formatDateInTimezone(new Date());
+      const membershipTotal =
+        Number(params.membershipFee || 0) + Number(params.membershipLateFee || 0);
+      const branches = (params.commissionBranches || []).filter(
+        (b) => Number(b.totalDue) > 0,
+      );
+      const commissionsTotal = branches.reduce(
+        (sum, b) => sum + Number(b.totalDue || 0),
+        0,
+      );
+      const grandTotal = membershipTotal + commissionsTotal;
+
+      const feeDual = formatDualPrice(params.membershipFee, rateContext);
+      const lateDual = formatDualPrice(params.membershipLateFee, rateContext);
+      const membershipDual = formatDualPrice(membershipTotal, rateContext);
+      const totalDual = formatDualPrice(grandTotal, rateContext);
+
+      const branchLinesHtml = branches
+        .map((b) => {
+          const label = b.branchName
+            ? `${b.storeName} (${b.branchName})`
+            : b.storeName;
+          return `<li>Comisiones pendientes · ${this.escapeHtml(label)}: <strong>${this.escapeHtml(formatDualPrice(b.totalDue, rateContext).combined)}</strong></li>`;
+        })
+        .join('');
+
+      const branchLinesText = branches
+        .map(
+          (b) =>
+            `- Comisiones (${b.branchName ? `${b.storeName} - ${b.branchName}` : b.storeName}): ${formatDualPrice(b.totalDue, rateContext).combined}`,
+        )
+        .join('\n');
+
+      const subject = `Estado de cuenta semanal (${params.weekNumber}/${params.maxWeeks}) - Tu Lojita Empresa`;
+      const text =
+        `Hola ${params.userName},\n\nTu cuenta empresarial continúa suspendida. Aquí tienes el desglose transparente para reactivarla:\n` +
+        `- Membresía mensual: ${feeDual.combined}\n` +
+        (params.membershipLateFee > 0
+          ? `- Recargo por mora en membresía: ${lateDual.combined}\n`
+          : '') +
+        (branchLinesText ? `${branchLinesText}\n` : '') +
+        `Total para ponerte al día${branches.length > 0 ? ' (membresía + comisiones)' : ''}: ${totalDual.combined}\n\n` +
+        `También puedes optar por pagar primero la membresía (${membershipDual.combined}) para recuperar acceso a tu cuenta, pero tus sucursales con comisiones vencidas seguirán suspendidas hasta saldarlas.\n\nTu Lojita © 2026`;
+
+      await this.mailerService.sendMail({
+        to: params.email,
+        subject,
+        text,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
+            ${renderIssuanceDateNotice(dateFormatted, rateContext)}
+            <h2 style="color: #1e293b; margin-bottom: 8px;">Resumen Semanal de Cuenta Suspendida</h2>
+            <p style="color: #475569; font-size: 14px;">Recordatorio ${params.weekNumber} de ${params.maxWeeks} · Hola <strong>${this.escapeHtml(params.userName)}</strong>,</p>
+            <div style="margin: 16px 0; padding: 16px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;">
+              <ul style="margin: 0; padding-left: 18px; color: #334155; font-size: 14px; line-height: 1.7;">
+                <li>Membresía mensual: <strong>${this.escapeHtml(feeDual.combined)}</strong></li>
+                ${params.membershipLateFee > 0 ? `<li>Recargo por mora en membresía: <strong>${this.escapeHtml(lateDual.combined)}</strong></li>` : ''}
+                ${branchLinesHtml}
+              </ul>
+              <p style="margin: 12px 0 0 0; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 15px; font-weight: 700; color: #0f172a;">
+                Total sugerido en un solo pago: ${this.escapeHtml(totalDual.combined)}
+              </p>
+            </div>
+            <p style="color: #475569; font-size: 13px; line-height: 1.5;">Desde la app Tu Lojita Empresa podrás elegir si pagas todo en un único comprobante o solo la membresía (${this.escapeHtml(membershipDual.combined)}) para recuperar acceso y luego regularizar tus sucursales.</p>
+            ${renderExchangeRateFooterNote(dateFormatted, rateContext)}
+          </div>
+        `,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Failed to send post-suspension weekly email to ${params.email}: ${error.message}`,
       );
     }
   }

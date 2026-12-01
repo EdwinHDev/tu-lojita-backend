@@ -7,6 +7,9 @@ import { Company } from 'src/company/entities/company.entity';
 import { User } from 'src/user/entities/user.entity';
 import { Store } from 'src/store/entities/store.entity';
 import { PlatformPaymentMethod } from 'src/commission/entities/platform-payment-method.entity';
+import { StoreCommissionBilling } from 'src/commission/entities/store-commission-billing.entity';
+import { CommissionPaymentReport } from 'src/commission/entities/commission-payment-report.entity';
+import { CommissionSettings } from 'src/commission/entities/commission-settings.entity';
 import { CompanySubscriptionService } from './subscription.service';
 import { SubscriptionController } from './subscription.controller';
 import { FinancialAuthModule } from 'src/financial-auth/financial-auth.module';
@@ -24,6 +27,9 @@ import { SubscriptionCron } from './cron/subscription.cron';
       User,
       Store,
       PlatformPaymentMethod,
+      StoreCommissionBilling,
+      CommissionPaymentReport,
+      CommissionSettings,
     ]),
     FinancialAuthModule,
     MailModule,

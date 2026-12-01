@@ -40,6 +40,7 @@ export class SubscriptionController {
       paymentMethodId: string;
       referenceNumber: string;
       receiptImageUrl: string;
+      selectedCommissionStoreIds?: string[];
     },
   ) {
     return this.subscriptionService.reportPayment(user, dto);

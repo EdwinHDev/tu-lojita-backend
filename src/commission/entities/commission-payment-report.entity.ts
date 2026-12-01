@@ -42,4 +42,7 @@ export class CommissionPaymentReport extends TimestampEntity {
 
   @Column({ type: 'timestamptz', nullable: true })
   reviewedAt?: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  unifiedPaymentGroupId?: string | null;
 }

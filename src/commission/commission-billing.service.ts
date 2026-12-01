@@ -15,6 +15,7 @@ import { CommissionSettings } from './entities/commission-settings.entity';
 import { PlatformPaymentMethod } from './entities/platform-payment-method.entity';
 import { Store } from 'src/store/entities/store.entity';
 import { StoreStatus } from 'src/store/types/status.enum';
+import { resolvePostSuspensionStoreStatus } from 'src/store/utils/store-lifecycle.helper';
 import { Order } from 'src/order/entities/order.entity';
 import { OrderItem } from 'src/order-item/entities/order-item.entity';
 import { OrderStatus } from 'src/order/types';
@@ -269,7 +270,15 @@ export class StoreCommissionBillingService {
     });
     if (!store) throw new NotFoundException('Tienda no encontrada');
     const previousStatus = store.status;
-    store.status = suspend ? StoreStatus.SUSPENDED : StoreStatus.ACTIVE;
+    if (suspend) {
+      store.status = StoreStatus.SUSPENDED;
+    } else {
+      store.status = await resolvePostSuspensionStoreStatus(
+        this.storeRepository?.manager as any,
+        store,
+        { ignoreManualAdminSuspend: true },
+      );
+    }
     const savedStore = await this.storeRepository.save(store);
     this.notificationService.notifyAdminBadgesChanged().catch(() => {});
 
@@ -1093,10 +1102,14 @@ export class StoreCommissionBillingService {
         store.accumulatedCommissionDebt = newDebt;
 
         const wasSuspended = store.status === StoreStatus.SUSPENDED;
-        reactivated = wasSuspended && newDebt === 0;
-        // Si estaba suspendida por mora y saldó deuda, reactivarla
-        if (reactivated) {
-          store.status = StoreStatus.ACTIVE;
+        if (wasSuspended && newDebt === 0) {
+          const nextStatus = await resolvePostSuspensionStoreStatus(
+            manager || (this.storeRepository?.manager as any),
+            store,
+            { companyId: ownerStore?.company?.id || store.company?.id },
+          );
+          store.status = nextStatus;
+          reactivated = nextStatus === StoreStatus.ACTIVE;
         }
         await storeRepo.save(store);
       } else {

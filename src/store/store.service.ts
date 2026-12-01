@@ -22,10 +22,25 @@ import { Category } from 'src/category/entities/category.entity';
 import { User, isUserAdult } from 'src/user/entities/user.entity';
 import { UserRole } from 'src/user/types/user-role.enum';
 import { StorePaginationDto } from './dto/store-pagination.dto';
-import { Order } from 'src/order/entities/order.entity';
+import {
+  Order,
+  CancellationResolutionStatus,
+} from 'src/order/entities/order.entity';
 import { Item } from 'src/item/entities/item.entity';
+import { ItemPromotion } from 'src/item/entities/item-promotion.entity';
+import { ItemPromotionStatus } from 'src/item/types/item-promotion-status.enum';
 import { StoreCategory } from 'src/store-category/entities/store-category.entity';
 import { OrderStatus } from 'src/order/types';
+import { PreOrderStatus } from 'src/order/types/preorder-status.enum';
+import { SlotBookingStatus } from 'src/order/types/slot-booking-status.enum';
+import { OrderSlotBooking } from 'src/order/entities/order-slot-booking.entity';
+import { Payment } from 'src/payment/entities/payment.entity';
+import { PaymentStatus } from 'src/payment/types/payment-status.enum';
+import {
+  Report,
+  ReportStatus,
+  ReportType,
+} from 'src/report/entities/report.entity';
 import { StoreDashboardDto } from './dto/store-dashboard.dto';
 import { FinancialOtp } from 'src/financial-auth/entities/financial-otp.entity';
 import {
@@ -53,7 +68,11 @@ import { CommissionPaymentReport } from 'src/commission/entities/commission-paym
 import { StoreCommissionBilling } from 'src/commission/entities/store-commission-billing.entity';
 import { BillingStatus, PaymentReportStatus } from 'src/commission/types';
 import { CompanySubscription } from 'src/subscription/entities/company-subscription.entity';
-import { SubscriptionStatus } from 'src/subscription/types';
+import { SubscriptionPayment } from 'src/subscription/entities/subscription-payment.entity';
+import {
+  SubscriptionPaymentStatus,
+  SubscriptionStatus,
+} from 'src/subscription/types';
 import { CompanyPermission } from 'src/company/types/company-permission.enum';
 import { BlockCustomerDto } from './dto/block-customer.dto';
 import { CreateMediationRequestDto } from './dto/create-mediation-request.dto';
@@ -709,8 +728,9 @@ export class StoreService {
   }
 
   /**
-   * Evalúa bloqueos por suspensión vigente, deuda de comisiones, facturación impaga o suscripción suspendida
-   * tanto en la sucursal objetivo como a nivel de su empresa matriz y sucursales hermanas.
+   * Evalúa bloqueos por suspensión vigente, deuda de comisiones o facturación impaga
+   * estrictamente de la sucursal objetivo, más el estado de la suscripción empresarial.
+   * No propaga deudas ni suspensiones de sucursales hermanas.
    */
   private async evaluateSuspensionAndDebtLocks(store: Store) {
     const blockers: string[] = [];
@@ -723,8 +743,7 @@ export class StoreService {
     let hasPendingReports = false;
     let hasSuspendedSubscription = false;
     let hasSubscriptionDebt = false;
-    let hasCompanySiblingDebt = false;
-    let hasCompanySuspendedSibling = false;
+    let hasPendingSubscriptionPayment = false;
 
     if (isStoreSuspended) {
       blockers.push(
@@ -803,93 +822,9 @@ export class StoreService {
       }
     }
 
-    // Validaciones a nivel de empresa (sucursales hermanas y suscripción)
+    // Validación a nivel de empresa únicamente para la Suscripción B2B (membresía)
     const companyId = store.company?.id;
     if (companyId) {
-      if (typeof this.storeRepository?.count === 'function') {
-        const indebtedCompanyBranchesCount = await this.storeRepository.count({
-          where: {
-            company: { id: companyId },
-            isDeleted: false,
-            accumulatedCommissionDebt: MoreThan(0),
-          },
-        });
-
-        const suspendedCompanyBranchesCount = await this.storeRepository.count({
-          where: {
-            company: { id: companyId },
-            isDeleted: false,
-            status: StoreStatus.SUSPENDED,
-          },
-        });
-
-        if (indebtedCompanyBranchesCount > 0 && localDebt <= 0) {
-          hasCompanySiblingDebt = true;
-          blockers.push(
-            'La empresa tiene deuda de comisiones pendiente en otra sucursal. Debe saldar todas las deudas de la empresa antes de desactivar o eliminar esta sede.',
-          );
-        }
-
-        if (suspendedCompanyBranchesCount > 0 && !isStoreSuspended) {
-          hasCompanySuspendedSibling = true;
-          blockers.push(
-            'La empresa tiene otra sucursal suspendida por la plataforma. Debe regularizarla antes de desactivar o eliminar esta sede.',
-          );
-        }
-      }
-
-      if (billingRepo && typeof billingRepo.createQueryBuilder === 'function') {
-        const siblingUnpaidBillingsCount = await billingRepo
-          .createQueryBuilder('billing')
-          .innerJoin('billing.store', 'sibling')
-          .innerJoin('sibling.company', 'siblingCompany')
-          .where('siblingCompany.id = :companyId', { companyId })
-          .andWhere('sibling.isDeleted = false')
-          .andWhere('sibling.id != :storeId', { storeId: store.id })
-          .andWhere('billing.status IN (:...statuses)', {
-            statuses: [
-              BillingStatus.PENDING,
-              BillingStatus.PAYMENT_REPORTED,
-              BillingStatus.OVERDUE,
-              BillingStatus.SUSPENDED,
-            ],
-          })
-          .getCount();
-
-        if (siblingUnpaidBillingsCount > 0) {
-          hasCompanySiblingDebt = true;
-          blockers.push(
-            'La empresa tiene facturación de comisiones pendiente, vencida o suspendida en otra sucursal.',
-          );
-        }
-      }
-
-      if (
-        typeof this.commissionPaymentReportRepository?.createQueryBuilder ===
-        'function'
-      ) {
-        const siblingPendingReportsCount =
-          await this.commissionPaymentReportRepository
-            .createQueryBuilder('report')
-            .innerJoin('report.billing', 'billing')
-            .innerJoin('billing.store', 'sibling')
-            .innerJoin('sibling.company', 'siblingCompany')
-            .where('siblingCompany.id = :companyId', { companyId })
-            .andWhere('sibling.isDeleted = false')
-            .andWhere('sibling.id != :storeId', { storeId: store.id })
-            .andWhere('report.status = :status', {
-              status: PaymentReportStatus.PENDING_REVIEW,
-            })
-            .getCount();
-
-        if (siblingPendingReportsCount > 0) {
-          hasCompanySiblingDebt = true;
-          blockers.push(
-            'La empresa tiene reporte(s) de pago de comisiones en revisión en otra sucursal.',
-          );
-        }
-      }
-
       const subscriptionRepo =
         typeof this.dataSource?.getRepository === 'function'
           ? this.dataSource.getRepository(CompanySubscription)
@@ -923,25 +858,63 @@ export class StoreService {
           );
         }
       }
+
+      const subPaymentRepo =
+        typeof this.dataSource?.getRepository === 'function'
+          ? this.dataSource.getRepository(SubscriptionPayment)
+          : null;
+
+      if (
+        subPaymentRepo &&
+        typeof subPaymentRepo.createQueryBuilder === 'function'
+      ) {
+        const pendingSubPayments = await subPaymentRepo
+          .createQueryBuilder('sp')
+          .innerJoin('sp.subscription', 'sub')
+          .innerJoin('sub.company', 'subCompany')
+          .where('subCompany.id = :companyId', { companyId })
+          .andWhere('sp.status = :pendingStatus', {
+            pendingStatus: SubscriptionPaymentStatus.PENDING_VERIFICATION,
+          })
+          .getCount();
+
+        if (pendingSubPayments > 0) {
+          hasPendingSubscriptionPayment = true;
+          blockers.push(
+            'La suscripción de la empresa tiene un comprobante de pago en verificación.',
+          );
+        }
+      }
     }
 
-    const hasSuspendedLock =
+    const hasOwnSuspensionOrDebtLock =
       isStoreSuspended ||
+      localDebt > 0 ||
       hasSuspendedBilling ||
+      hasUnpaidBilling ||
+      hasPendingReports;
+
+    const hasSubscriptionLock =
       hasSuspendedSubscription ||
-      hasCompanySuspendedSibling;
+      hasSubscriptionDebt ||
+      hasPendingSubscriptionPayment;
+
+    const hasSuspendedLock =
+      isStoreSuspended || hasSuspendedBilling || hasSuspendedSubscription;
 
     const hasFinancialLock =
       localDebt > 0 ||
       hasUnpaidBilling ||
       hasPendingReports ||
       hasSubscriptionDebt ||
-      hasCompanySiblingDebt;
+      hasPendingSubscriptionPayment;
 
     const shouldRestoreSuspendedOnCancel = hasSuspendedLock || hasFinancialLock;
 
     return {
       isStoreSuspended,
+      hasOwnSuspensionOrDebtLock,
+      hasSubscriptionLock,
       hasSuspendedLock,
       hasFinancialLock,
       shouldRestoreSuspendedOnCancel,
@@ -951,7 +924,8 @@ export class StoreService {
   }
 
   /**
-   * Evalúa bloqueos operativos (órdenes activas, disputas abiertas, cuotas pendientes).
+   * Evalúa bloqueos operativos (órdenes activas, pagos en revisión/reembolso, cancelaciones sin confirmar,
+   * pre-órdenes pagadas sin entregar, reservas futuras, disputas, mediaciones, denuncias y promociones).
    */
   private async getOperationalLifecycleBlockers(storeId: string) {
     const blockers: string[] = [];
@@ -1001,6 +975,168 @@ export class StoreService {
       blockers.push(
         `Tiene ${pendingInstallmentsCount} cuota(s) pendiente(s) por cobrar asociadas a clientes en esta sede.`,
       );
+    }
+
+    const getRepo =
+      typeof this.dataSource?.getRepository === 'function'
+        ? this.dataSource.getRepository.bind(this.dataSource)
+        : null;
+
+    // Pagos pendientes de validación o con reembolso pendiente
+    const paymentRepo = getRepo ? getRepo(Payment) : null;
+    if (paymentRepo && typeof paymentRepo.createQueryBuilder === 'function') {
+      const pendingPaymentsCount = await paymentRepo
+        .createQueryBuilder('payment')
+        .innerJoin('payment.store', 'store')
+        .where('store.id = :storeId', { storeId })
+        .andWhere('payment.status IN (:...statuses)', {
+          statuses: [
+            PaymentStatus.PENDING,
+            PaymentStatus.WAITING_VERIFICATION,
+            PaymentStatus.REFUND_PENDING,
+          ],
+        })
+        .getCount();
+
+      if (pendingPaymentsCount > 0) {
+        blockers.push(
+          `Tiene ${pendingPaymentsCount} pago(s) o reembolso(s) pendiente(s) de verificación/confirmación.`,
+        );
+      }
+    }
+
+    // Órdenes canceladas con acuerdo de reembolso/resolución aún sin confirmar
+    if (typeof this.orderRepository?.createQueryBuilder === 'function') {
+      const unresolvedCancellationsCount = await this.orderRepository
+        .createQueryBuilder('order')
+        .where('order.storeId = :storeId', { storeId })
+        .andWhere('order.status = :cancelledStatus', {
+          cancelledStatus: OrderStatus.CANCELLED,
+        })
+        .andWhere('order.cancellationResolutionConfirmed = false')
+        .andWhere('order.cancellationResolutionStatus IN (:...resStatuses)', {
+          resStatuses: [
+            CancellationResolutionStatus.PROPOSED_BY_STORE,
+            CancellationResolutionStatus.PROPOSED_BY_CUSTOMER,
+          ],
+        })
+        .getCount();
+
+      if (unresolvedCancellationsCount > 0) {
+        blockers.push(
+          `Tiene ${unresolvedCancellationsCount} orden(es) cancelada(s) con reembolso o resolución mutua sin confirmar.`,
+        );
+      }
+
+      // Pre-órdenes ya pagadas que aún no han sido entregadas al cliente
+      const unfulfilledPreOrdersCount = await this.orderRepository
+        .createQueryBuilder('order')
+        .where('order.storeId = :storeId', { storeId })
+        .andWhere('order.status = :fullyPaid', {
+          fullyPaid: OrderStatus.FULLY_PAID,
+        })
+        .andWhere('order.preOrderStatus IN (:...preStatuses)', {
+          preStatuses: [
+            PreOrderStatus.AWAITING_STOCK,
+            PreOrderStatus.STOCK_ARRIVED,
+            PreOrderStatus.READY_FOR_SETTLEMENT,
+          ],
+        })
+        .getCount();
+
+      if (unfulfilledPreOrdersCount > 0) {
+        blockers.push(
+          `Tiene ${unfulfilledPreOrdersCount} pre-orden(es) pagada(s) pendiente(s) de entrega.`,
+        );
+      }
+    }
+
+    // Reservas de horarios/citas futuras activas
+    const bookingRepo = getRepo ? getRepo(OrderSlotBooking) : null;
+    if (bookingRepo && typeof bookingRepo.createQueryBuilder === 'function') {
+      const todayKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Caracas',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+
+      const futureBookingsCount = await bookingRepo
+        .createQueryBuilder('booking')
+        .where('booking.storeId = :storeId', { storeId })
+        .andWhere('booking.status IN (:...statuses)', {
+          statuses: [SlotBookingStatus.HOLD, SlotBookingStatus.CONFIRMED],
+        })
+        .andWhere('booking.bookingDate >= :todayKey', { todayKey })
+        .getCount();
+
+      if (futureBookingsCount > 0) {
+        blockers.push(
+          `Tiene ${futureBookingsCount} reserva(s) de cita u horario vigente(s) por atender o cancelar.`,
+        );
+      }
+    }
+
+    // Solicitudes de mediación de clientes pendientes
+    if (typeof this.mediationRequestRepository?.count === 'function') {
+      const pendingMediationsCount =
+        await this.mediationRequestRepository.count({
+          where: {
+            storeId,
+            status: MediationStatus.PENDING,
+          },
+        });
+
+      if (pendingMediationsCount > 0) {
+        blockers.push(
+          `Tiene ${pendingMediationsCount} solicitud(es) de mediación pendiente(s) de respuesta.`,
+        );
+      }
+    }
+
+    // Denuncias de moderación abiertas contra esta sucursal
+    const reportRepo = getRepo ? getRepo(Report) : null;
+    if (reportRepo && typeof reportRepo.createQueryBuilder === 'function') {
+      const openReportsCount = await reportRepo
+        .createQueryBuilder('report')
+        .where('report.type = :type', { type: ReportType.STORE })
+        .andWhere('report.targetStoreId = :storeId', { storeId })
+        .andWhere('report.status IN (:...statuses)', {
+          statuses: [ReportStatus.PENDING, ReportStatus.INVESTIGATING],
+        })
+        .getCount();
+
+      if (openReportsCount > 0) {
+        blockers.push(
+          `Tiene ${openReportsCount} reporte(s) de moderación en revisión contra esta sucursal.`,
+        );
+      }
+    }
+
+    // Promociones pagadas activas o en revisión
+    const promotionRepo = getRepo ? getRepo(ItemPromotion) : null;
+    if (
+      promotionRepo &&
+      typeof promotionRepo.createQueryBuilder === 'function'
+    ) {
+      const activeOrPendingPromos = await promotionRepo
+        .createQueryBuilder('promo')
+        .where('promo.storeId = :storeId', { storeId })
+        .andWhere(
+          '(promo.status = :pendingStatus OR (promo.status = :approvedStatus AND promo.expiresAt > :now))',
+          {
+            pendingStatus: ItemPromotionStatus.PENDING,
+            approvedStatus: ItemPromotionStatus.APPROVED,
+            now: new Date(),
+          },
+        )
+        .getCount();
+
+      if (activeOrPendingPromos > 0) {
+        blockers.push(
+          `Tiene ${activeOrPendingPromos} promoción(es) destacada(s) activa(s) o en revisión para esta sucursal.`,
+        );
+      }
     }
 
     return {
@@ -1188,6 +1324,7 @@ export class StoreService {
 
     const previousStatus = store.status;
     store.status = StoreStatus.INACTIVE;
+    store.isManuallyDeactivated = true;
     const updated = await this.storeRepository.save(store);
 
     await this.logStoreActivity(
@@ -1222,7 +1359,9 @@ export class StoreService {
     }
 
     store.status = StoreStatus.ACTIVE;
+    store.isManuallyDeactivated = false;
     store.deletionScheduledAt = null;
+    store.deletionPausedAt = null;
     const updated = await this.storeRepository.save(store);
 
     await this.logStoreActivity(
@@ -1268,7 +1407,9 @@ export class StoreService {
     scheduledDate.setDate(scheduledDate.getDate() + 7);
 
     store.status = StoreStatus.INACTIVE;
+    store.isManuallyDeactivated = false;
     store.deletionScheduledAt = scheduledDate;
+    store.deletionPausedAt = null;
     const updated = await this.storeRepository.save(store);
 
     await this.logStoreActivity(
@@ -1302,9 +1443,13 @@ export class StoreService {
     const locks = await this.evaluateSuspensionAndDebtLocks(store);
 
     store.deletionScheduledAt = null;
-    store.status = locks.shouldRestoreSuspendedOnCancel
-      ? StoreStatus.SUSPENDED
-      : StoreStatus.ACTIVE;
+    store.deletionPausedAt = null;
+    if (locks.shouldRestoreSuspendedOnCancel) {
+      store.status = StoreStatus.SUSPENDED;
+    } else {
+      store.status = StoreStatus.ACTIVE;
+      store.isManuallyDeactivated = false;
+    }
     const updated = await this.storeRepository.save(store);
 
     const statusDetail = locks.shouldRestoreSuspendedOnCancel
@@ -1369,11 +1514,16 @@ export class StoreService {
 
   /**
    * Evalúa nuevamente bloqueos antes de ejecutar la auto-eliminación programada (cron).
-   * Aborta y sanea registros suspendidos o endeudados programados antes de este candado.
+   * Pausa la cuenta regresiva si la membresía de la empresa está suspendida o pendiente;
+   * aborta si la propia sucursal cayó en deuda o suspensión propia.
    */
   async executeScheduledDeletionIfEligible(storeId: string): Promise<{
     deleted: boolean;
-    reason?: 'NOT_FOUND' | 'LOCKED_BY_SUSPENSION_OR_DEBT' | 'OPERATIONAL_BLOCKERS';
+    reason?:
+      | 'NOT_FOUND'
+      | 'PAUSED_BY_SUBSCRIPTION'
+      | 'LOCKED_BY_SUSPENSION_OR_DEBT'
+      | 'OPERATIONAL_BLOCKERS';
     blockers?: string[];
     store?: Store;
   }> {
@@ -1386,15 +1536,49 @@ export class StoreService {
       return { deleted: false, reason: 'NOT_FOUND' };
     }
 
+    if (store.deletionPausedAt) {
+      return { deleted: false, reason: 'PAUSED_BY_SUBSCRIPTION', store };
+    }
+
     const [locks, operational] = await Promise.all([
       this.evaluateSuspensionAndDebtLocks(store),
       this.getOperationalLifecycleBlockers(store.id),
     ]);
 
+    if (!locks.hasOwnSuspensionOrDebtLock && locks.hasSubscriptionLock) {
+      store.deletionPausedAt = store.deletionPausedAt || new Date();
+      store.status = StoreStatus.INACTIVE;
+      await this.storeRepository.save(store);
+
+      await this.logStoreActivity(
+        store,
+        null,
+        'BRANCH_AUTO_DELETION_PAUSED',
+        `Se pausó la eliminación programada de la sucursal "${store.name} - ${store.branchName || 'Principal'}" por suscripción empresarial suspendida o pendiente.`,
+        {
+          storeId: store.id,
+          deletionPausedAt: store.deletionPausedAt.toISOString(),
+          blockers: locks.blockers,
+        },
+      );
+
+      return {
+        deleted: false,
+        reason: 'PAUSED_BY_SUBSCRIPTION',
+        blockers: locks.blockers,
+        store,
+      };
+    }
+
     if (locks.blockers.length > 0) {
       store.deletionScheduledAt = null;
+      store.deletionPausedAt = null;
       if (locks.shouldRestoreSuspendedOnCancel) {
         store.status = StoreStatus.SUSPENDED;
+      } else {
+        store.status = store.isManuallyDeactivated
+          ? StoreStatus.INACTIVE
+          : StoreStatus.ACTIVE;
       }
       await this.storeRepository.save(store);
 
@@ -1425,6 +1609,7 @@ export class StoreService {
       };
     }
 
+    store.deletionPausedAt = null;
     const deletedStore = await this.executeSoftDeleteStore(store.id);
     return { deleted: true, store: deletedStore };
   }

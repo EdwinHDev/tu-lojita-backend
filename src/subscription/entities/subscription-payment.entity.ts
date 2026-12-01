@@ -11,6 +11,14 @@ import { PlatformPaymentMethod } from 'src/commission/entities/platform-payment-
 import { CompanySubscription } from './company-subscription.entity';
 import { SubscriptionPaymentStatus } from '../types';
 
+export interface UnifiedCommissionAllocation {
+  storeId: string;
+  storeName: string;
+  branchName?: string | null;
+  billingId?: string | null;
+  amount: number;
+}
+
 @Entity('subscription_payments')
 export class SubscriptionPayment extends TimestampEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -56,4 +64,13 @@ export class SubscriptionPayment extends TimestampEntity {
 
   @Column({ type: 'timestamptz', nullable: true })
   reviewedAt?: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  unifiedPaymentGroupId?: string | null;
+
+  @Column('decimal', { precision: 12, scale: 2, nullable: true })
+  subscriptionBreakdownAmount?: number | null;
+
+  @Column('jsonb', { nullable: true })
+  commissionAllocations?: UnifiedCommissionAllocation[] | null;
 }

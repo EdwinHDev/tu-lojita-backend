@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThanOrEqual } from 'typeorm';
+import { Repository, LessThanOrEqual, IsNull } from 'typeorm';
 import { Store } from '../entities/store.entity';
 import { StoreService } from '../store.service';
 
@@ -15,10 +15,10 @@ export class StoreAutoDeletionCron {
     private readonly storeService: StoreService,
   ) {}
 
-  @Cron('0 0 * * *', { timeZone: 'America/Caracas' })
+  @Cron('15 0 * * *', { timeZone: 'America/Caracas' })
   async handleScheduledStoreDeletions() {
     this.logger.log(
-      'Ejecutando revisión de sucursales con baja programada vencida (00:00 VET)...',
+      'Ejecutando revisión de sucursales con baja programada vencida (00:15 VET)...',
     );
 
     const now = new Date();
@@ -27,6 +27,7 @@ export class StoreAutoDeletionCron {
       where: {
         isDeleted: false,
         deletionScheduledAt: LessThanOrEqual(now),
+        deletionPausedAt: IsNull(),
       },
       relations: ['company'],
     });

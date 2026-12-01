@@ -1318,11 +1318,14 @@ export class AuthService {
       );
     }
 
-    // 2. Validar pedidos pendientes de despacho/cobro si es dueño de tienda
+    // 2. Validar pedidos pendientes de despacho/cobro en sucursales propias o de su empresa
     const pendingSellerOrders = await this.dataSource.query(
       `SELECT o.id FROM orders o
        INNER JOIN stores s ON s.id = o."storeId"
-       WHERE s."ownerId" = $1 AND o.status IN ('PENDING', 'PARTIALLY_PAID')
+       LEFT JOIN companies c ON c.id = s."companyId"
+       WHERE (s."ownerId" = $1 OR c."ownerId" = $1)
+         AND s."isDeleted" = false
+         AND o.status IN ('PENDING', 'PARTIALLY_PAID')
        LIMIT 1`,
       [userId],
     );
@@ -1330,6 +1333,84 @@ export class AuthService {
     if (pendingSellerOrders && pendingSellerOrders.length > 0) {
       throw new BadRequestException(
         'No es posible dar de baja tu cuenta porque tu comercio tiene pedidos en curso pendientes de atención o entrega.',
+      );
+    }
+
+    // 3. Validar deuda de comisiones, facturación abierta o reportes en revisión
+    const commissionDebtRows = await this.dataSource.query(
+      `SELECT s.id FROM stores s
+       LEFT JOIN companies c ON c.id = s."companyId"
+       WHERE (s."ownerId" = $1 OR c."ownerId" = $1)
+         AND s."isDeleted" = false
+         AND (
+           s."accumulatedCommissionDebt" > 0
+           OR EXISTS (
+             SELECT 1 FROM store_commission_billings b
+             WHERE b."storeId" = s.id
+               AND b.status IN ('PENDING', 'PAYMENT_REPORTED', 'OVERDUE', 'SUSPENDED')
+           )
+           OR EXISTS (
+             SELECT 1 FROM commission_payment_reports r
+             INNER JOIN store_commission_billings b ON b.id = r."billingId"
+             WHERE b."storeId" = s.id
+               AND r.status = 'PENDING_REVIEW'
+           )
+         )
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (commissionDebtRows && commissionDebtRows.length > 0) {
+      throw new BadRequestException(
+        'No es posible dar de baja tu cuenta porque posees sucursales con comisiones pendientes, facturación impaga o comprobantes en revisión con la plataforma.',
+      );
+    }
+
+    // 4. Validar deuda o suspensión en suscripción empresarial
+    const subscriptionDebtRows = await this.dataSource.query(
+      `SELECT sub.id FROM company_subscriptions sub
+       LEFT JOIN companies c ON c.id = sub."companyId"
+       WHERE (sub."ownerId" = $1 OR c."ownerId" = $1)
+         AND (
+           sub.status IN ('SUSPENDED', 'PENDING_VERIFICATION')
+           OR sub."accumulatedDebt" > 0
+         )
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (subscriptionDebtRows && subscriptionDebtRows.length > 0) {
+      throw new BadRequestException(
+        'No es posible dar de baja tu cuenta mientras exista deuda, suspensión o pago en verificación en tu suscripción empresarial.',
+      );
+    }
+
+    // 5. Validar disputas abiertas y cuotas por cobrar en sucursales propias o de su empresa
+    const openDisputesOrInstallments = await this.dataSource.query(
+      `SELECT o.id FROM orders o
+       INNER JOIN stores s ON s.id = o."storeId"
+       LEFT JOIN companies c ON c.id = s."companyId"
+       WHERE (s."ownerId" = $1 OR c."ownerId" = $1)
+         AND s."isDeleted" = false
+         AND (
+           EXISTS (
+             SELECT 1 FROM order_disputes d
+             WHERE d."orderId" = o.id
+               AND d.status IN ('OPEN', 'MERCHANT_RESPONDED', 'ADMIN_REVIEW')
+           )
+           OR EXISTS (
+             SELECT 1 FROM installments i
+             WHERE i."orderId" = o.id
+               AND i.status IN ('PENDING', 'OVERDUE')
+           )
+         )
+       LIMIT 1`,
+      [userId],
+    );
+
+    if (openDisputesOrInstallments && openDisputesOrInstallments.length > 0) {
+      throw new BadRequestException(
+        'No es posible dar de baja tu cuenta mientras tu comercio tenga disputas abiertas o cuotas pendientes por cobrar.',
       );
     }
   }

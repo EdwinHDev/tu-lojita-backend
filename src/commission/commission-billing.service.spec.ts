@@ -764,11 +764,56 @@ describe('StoreCommissionBillingService notifications & debt hub', () => {
     expect(rootStore.accumulatedCommissionDebt).toBe(0);
     expect(rootStore.status).toBe(StoreStatus.ACTIVE);
     expect(result?.billing).toBe(rootBilling);
-    expect(mockMailService.sendCommissionPaymentApprovedNotice).toHaveBeenCalledWith(
+      expect(mockMailService.sendCommissionPaymentApprovedNotice).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'tx@example.com',
         storeName: 'Tienda Transaccional',
         reactivated: true,
+      }),
+    );
+  });
+
+  it('keeps manually deactivated stores INACTIVE and subscription-suspended stores SUSPENDED after commission approval', async () => {
+    const manualStore: any = {
+      id: 'store-manual-1',
+      name: 'Tienda Manual',
+      status: StoreStatus.SUSPENDED,
+      isManuallyDeactivated: true,
+      isDeleted: false,
+      deletionScheduledAt: null,
+      accumulatedCommissionDebt: 15,
+      owner: { id: 'owner-m', email: 'manual@example.com' },
+      company: { id: 'comp-1' },
+    };
+    const billingManual: any = {
+      id: 'bill-manual-1',
+      totalDue: 15,
+      paidAmount: 0,
+      status: BillingStatus.SUSPENDED,
+      store: manualStore,
+    };
+    const reportManual: any = {
+      id: 'rep-manual-1',
+      amount: 15,
+      status: PaymentReportStatus.PENDING_REVIEW,
+      billing: billingManual,
+    };
+
+    mockReportRepo.findOne.mockResolvedValue(reportManual);
+    mockBillingRepo.findOne.mockResolvedValue(billingManual);
+    mockStoreRepo.findOne.mockResolvedValue(manualStore);
+
+    await service.reviewPaymentReport(
+      'rep-manual-1',
+      { status: PaymentReportStatus.APPROVED },
+      { id: 'admin-1' } as any,
+    );
+
+    expect(manualStore.status).toBe(StoreStatus.INACTIVE);
+    expect(mockMailService.sendCommissionPaymentApprovedNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeName: 'Tienda Manual',
+        reactivated: false,
       }),
     );
   });

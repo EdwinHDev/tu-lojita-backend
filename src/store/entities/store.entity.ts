@@ -179,8 +179,14 @@ export class Store extends TimestampEntity {
   timezone: string;
 
   // Ciclo de vida y baja programada (período de gracia de 7 días y soft-delete)
+  @Column('boolean', { default: false })
+  isManuallyDeactivated: boolean;
+
   @Column({ type: 'timestamptz', nullable: true })
   deletionScheduledAt?: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  deletionPausedAt?: Date | null;
 
   @Column('boolean', { default: false })
   isDeleted: boolean;

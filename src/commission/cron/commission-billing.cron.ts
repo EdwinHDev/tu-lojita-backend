@@ -280,6 +280,7 @@ export class CommissionBillingCron {
     }
 
     const stores = await this.storeRepository.find({
+      where: { isDeleted: false },
       relations: ['owner', 'company', 'company.owner'],
     });
     const gracePeriodDays = settings.gracePeriodDays || 3;
@@ -476,8 +477,14 @@ export class CommissionBillingCron {
 
     for (const billing of activeBillings) {
       const store = billing.store;
-      if (!store || store.isCommissionExempt) continue;
-      if (store.status === StoreStatus.SUSPENDED) continue;
+      if (
+        !store ||
+        store.isDeleted ||
+        store.isCommissionExempt ||
+        billing.status === BillingStatus.SUSPENDED
+      ) {
+        continue;
+      }
 
       coveredStoreIds.add(store.id);
 
@@ -539,12 +546,14 @@ export class CommissionBillingCron {
       }
     }
 
-    // A.2) Catch-up Lunes a Miércoles: Tiendas activas con deuda > 0 que aún no tenían factura abierta
+    // A.2) Catch-up Lunes a Miércoles: Tiendas no eliminadas con deuda > 0 que aún no tenían factura abierta
+    // (incluye tiendas suspendidas por membresía para que sus comisiones sigan su ciclo normal)
     const dayOfWeek = this.getCaracasDayOfWeek(now);
     if (dayOfWeek >= 1 && dayOfWeek <= 3) {
       const uncoveredStoresWithDebt = await this.storeRepository.find({
         where: {
-          status: StoreStatus.ACTIVE,
+          status: In([StoreStatus.ACTIVE, StoreStatus.SUSPENDED]),
+          isDeleted: false,
           isCommissionExempt: false,
           accumulatedCommissionDebt: MoreThan(0),
         },
@@ -642,7 +651,14 @@ export class CommissionBillingCron {
 
     for (const billing of suspendedBillings) {
       const store = billing.store;
-      if (!store || store.status !== StoreStatus.SUSPENDED) continue;
+      if (
+        !store ||
+        store.isDeleted ||
+        store.status !== StoreStatus.SUSPENDED ||
+        billing.status === BillingStatus.PENDING
+      ) {
+        continue;
+      }
       if (store.isCommissionExempt || coveredStoreIds.has(store.id)) continue;
 
       coveredStoreIds.add(store.id);
@@ -699,7 +715,8 @@ export class CommissionBillingCron {
     if (dayOfWeek === 0 || dayOfWeek === 6) {
       const storesWithDebt = await this.storeRepository.find({
         where: {
-          status: StoreStatus.ACTIVE,
+          status: In([StoreStatus.ACTIVE, StoreStatus.SUSPENDED]),
+          isDeleted: false,
           isCommissionExempt: false,
           accumulatedCommissionDebt: MoreThan(0),
         },
@@ -791,7 +808,12 @@ export class CommissionBillingCron {
 
     for (const billing of activeBillings) {
       const store = billing.store;
-      if (!store || store.isCommissionExempt || store.status === StoreStatus.SUSPENDED) {
+      if (
+        !store ||
+        store.isDeleted ||
+        store.isCommissionExempt ||
+        billing.status === BillingStatus.SUSPENDED
+      ) {
         continue;
       }
 
@@ -877,7 +899,7 @@ export class CommissionBillingCron {
 
     for (const billing of overdueBillings) {
       const store = billing.store;
-      if (!store || store.isCommissionExempt) continue;
+      if (!store || store.isDeleted || store.isCommissionExempt) continue;
       const cutoffDate = billing.gracePeriodEndDate ?? billing.dueDate;
       if (
         await this.hasProtectedPendingPaymentReport(
